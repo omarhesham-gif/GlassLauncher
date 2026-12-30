@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Glass Launcher</string>
+    <string name="overlay_service">Glass Island &amp; Navigation</string>
+    <string name="overlay_desc">Draws the Dynamic Island, the custom status bar and the gesture navigation bar above all apps, and performs Home / Back / Recents actions when you use the navigation gestures. No content on screen is read.</string>
+</resources>

@@ -1,0 +1,139 @@
+package com.glass.launcher.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import java.util.Locale
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** Arabic / English helper – picks text by the phone language. */
+fun tr(en: String, ar: String): String =
+    if (Locale.getDefault().language == "ar") ar else en
+
+/**
+ * Every customization lives here. Values are SharedPreferences backed by Compose
+ * state, so the launcher, the settings and the overlay service react instantly.
+ */
+object Prefs {
+    private lateinit var sp: SharedPreferences
+    fun init(c: Context) {
+        if (!::sp.isInitialized) sp = c.getSharedPreferences("glass", Context.MODE_PRIVATE)
+    }
+
+    private abstract class P<T>(val key: String, val def: T) : ReadWriteProperty<Any?, T> {
+        private var st: MutableState<T>? = null
+        abstract fun read(): T
+        abstract fun write(v: T)
+        private fun state(): MutableState<T> = st ?: mutableStateOf(read()).also { st = it }
+        override fun getValue(thisRef: Any?, property: KProperty<*>): T = state().value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
+            state().value = value; write(value)
+        }
+    }
+
+    private fun int(k: String, d: Int): ReadWriteProperty<Any?, Int> = object : P<Int>(k, d) {
+        override fun read() = sp.getInt(key, def)
+        override fun write(v: Int) = sp.edit().putInt(key, v).apply()
+    }
+    private fun float(k: String, d: Float): ReadWriteProperty<Any?, Float> = object : P<Float>(k, d) {
+        override fun read() = sp.getFloat(key, def)
+        override fun write(v: Float) = sp.edit().putFloat(key, v).apply()
+    }
+    private fun bool(k: String, d: Boolean): ReadWriteProperty<Any?, Boolean> = object : P<Boolean>(k, d) {
+        override fun read() = sp.getBoolean(key, def)
+        override fun write(v: Boolean) = sp.edit().putBoolean(key, v).apply()
+    }
+    private fun list(k: String): ReadWriteProperty<Any?, List<String>> = object : P<List<String>>(k, emptyList()) {
+        override fun read() = sp.getString(key, "")!!.split('|').filter { it.isNotBlank() }
+        override fun write(v: List<String>) = sp.edit().putString(key, v.joinToString("|")).apply()
+    }
+
+    // ---------- Appearance ----------
+    var themeMode by int("themeMode", 0)          // 0 auto, 1 light, 2 dark
+    var accent by int("accent", 0xFF0A84FF.toInt())
+    var wallpaper by int("wallpaper", 0)          // index of built-in, -1 = custom photo
+    var wallpaperDim by float("wallpaperDim", 0.08f)
+    var haptics by bool("haptics", true)
+
+    // ---------- Liquid Glass ----------
+    var glassBlur by float("glassBlur", 26f)      // blur radius
+    var glassTint by float("glassTint", 0.16f)    // tint opacity
+    var glassHighlight by float("glassHighlight", 0.7f) // specular edge
+    var glassSaturation by float("glassSat", 1.35f)
+
+    // ---------- Icons & grid ----------
+    var iconSize by float("iconSize", 60f)
+    var iconShape by int("iconShape", 0)          // 0 squircle, 1 circle, 2 rounded, 3 teardrop, 4 square
+    var iconStyle by int("iconStyle", 0)          // 0 default, 1 dark, 2 tinted, 3 clear glass
+    var showLabels by bool("showLabels", true)
+    var labelSize by float("labelSize", 11.5f)
+    var columns by int("columns", 4)
+    var rows by int("rows", 6)
+
+    // ---------- Home ----------
+    var clockWidget by bool("clockWidget", true)
+    var batteryWidget by bool("batteryWidget", true)
+    var dockEnabled by bool("dockEnabled", true)
+    var dockCount by int("dockCount", 4)
+    var searchPill by bool("searchPill", true)
+    var appLibrary by bool("appLibrary", true)
+    var homeApps by list("homeApps")
+    var dockApps by list("dockApps")
+    var hiddenApps by list("hiddenApps")
+    var removedApps by list("removedApps")       // removed from Home, still in App Library
+    fun removedFromHome() = removedApps
+    var launchCounts by list("launchCounts")      // "key=count"
+    var initialized by bool("initialized", false)
+
+    // ---------- Status bar ----------
+    var sbEnabled by bool("sbEnabled", true)
+    var sbOverlayApps by bool("sbOverlayApps", false)
+    var sbOverlayBg by int("sbOverlayBg", 1)      // 0 transparent, 1 black, 2 glass
+    var sbCell by bool("sbCell", true)
+    var sbWifi by bool("sbWifi", true)
+    var sbBattery by bool("sbBattery", true)
+    var sbPercent by int("sbPercent", 1)          // 0 hidden, 1 inside icon, 2 beside icon
+    var sbBoldTime by bool("sbBoldTime", true)
+    var sb24h by bool("sb24h", false)
+    var sbSilent by bool("sbSilent", true)
+    var sbScale by float("sbScale", 1f)
+    var sbSidePadding by float("sbSidePad", 30f)
+
+    // ---------- Dynamic Island ----------
+    var islandEnabled by bool("islandEnabled", true)
+    var islandIdle by bool("islandIdle", true)
+    var islandAutoCutout by bool("islandAuto", true)
+    var islandWidth by float("islandWidth", 118f)
+    var islandHeight by float("islandHeight", 35f)
+    var islandX by float("islandX", 0f)
+    var islandY by float("islandY", 0f)
+    var islandCharging by bool("islandCharging", true)
+    var islandMedia by bool("islandMedia", true)
+    var islandNotifs by bool("islandNotifs", true)
+    var islandDuration by float("islandDuration", 4f)
+
+    // ---------- Navigation bar ----------
+    var navEnabled by bool("navEnabled", true)
+    var navStyle by int("navStyle", 0)            // 0 pill, 1 glass pill, 2 buttons
+    var navWidth by float("navWidth", 134f)
+    var navThickness by float("navThickness", 5f)
+    var navOpacity by float("navOpacity", 0.9f)
+    var navColor by int("navColor", 0)            // 0 auto, 1 light, 2 dark
+    var navZone by float("navZone", 22f)
+    var navBottom by float("navBottom", 8f)
+    var navSideSwipe by int("navSideSwipe", 0)    // 0 back, 1 previous app, 2 none
+    var navDoubleTap by int("navDoubleTap", 1)    // 0 none, 1 lock, 2 notifications, 3 quick settings
+    var navLongPress by int("navLongPress", 3)    // 0 none, 1 recents, 2 notifications, 3 power menu
+
+    // helpers
+    fun launchCount(key: String): Int =
+        launchCounts.firstOrNull { it.startsWith("$key=") }?.substringAfter('=')?.toIntOrNull() ?: 0
+
+    fun bumpLaunch(key: String) {
+        val n = launchCount(key) + 1
+        launchCounts = (launchCounts.filterNot { it.startsWith("$key=") } + "$key=$n")
+            .sortedByDescending { it.substringAfter('=').toIntOrNull() ?: 0 }.take(40)
+    }
+}

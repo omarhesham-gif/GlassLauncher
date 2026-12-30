@@ -1,0 +1,215 @@
+package com.glass.launcher.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
+import com.glass.launcher.core.Prefs
+import com.glass.launcher.core.SystemState
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+val BatteryRed = Color(0xFFFF3B30)
+val BatteryYellow = Color(0xFFFFCC00)
+
+@Composable
+fun rememberNow(): Long {
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) { value = System.currentTimeMillis(); delay(1000L - value % 1000L + 5) }
+    }
+    return now
+}
+
+fun timeText(t: Long, h24: Boolean = Prefs.sb24h): String =
+    SimpleDateFormat(if (h24) "HH:mm" else "h:mm", Locale.getDefault()).format(Date(t))
+
+// ------------------------------------------------------------------ icons
+@Composable
+fun CellIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(18.dp, 12.dp)) {
+    val bw = size.width / 5.2f; val gap = (size.width - bw * 4) / 3
+    for (i in 0 until 4) {
+        val h = size.height * (0.4f + 0.2f * i)
+        drawRoundRect(
+            color.copy(alpha = if (i < level) color.alpha else color.alpha * 0.3f),
+            Offset(i * (bw + gap), size.height - h), Size(bw, h), CornerRadius(bw * 0.35f)
+        )
+    }
+}
+
+@Composable
+fun WifiIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(17.dp, 12.dp)) {
+    val c = Offset(size.width / 2, size.height * 0.98f)
+    val maxR = size.height * 0.98f
+    val th = maxR * 0.2f
+    // inner wedge
+    val r0 = maxR * 0.33f
+    drawArc(col(color, level >= 1), -135f, 90f, true, Offset(c.x - r0, c.y - r0), Size(r0 * 2, r0 * 2))
+    for (i in 1..2) {
+        val r = maxR * (0.33f + 0.335f * i) - th / 2
+        drawArc(
+            col(color, level >= i + 1), -135f, 90f, false, Offset(c.x - r, c.y - r), Size(r * 2, r * 2),
+            style = Stroke(th, cap = StrokeCap.Round)
+        )
+    }
+}
+
+private fun col(c: Color, on: Boolean) = if (on) c else c.copy(alpha = c.alpha * 0.3f)
+
+/** iOS battery: thin outline, nub, fill coloured by state, optional % knocked-out inside. */
+@Composable
+fun BatteryIcon(level: Int, charging: Boolean, color: Color, percentInside: Boolean, modifier: Modifier = Modifier) {
+    val tm = rememberTextMeasurer()
+    val fill = when {
+        charging -> IosGreen
+        SystemState.powerSave -> BatteryYellow
+        level <= 20 -> BatteryRed
+        else -> color
+    }
+    Canvas(modifier.size(27.dp, 13.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+        val nubW = size.width * 0.07f
+        val bodyW = size.width - nubW - 1.dp.toPx()
+        val r = CornerRadius(size.height * 0.3f)
+        if (percentInside) {
+            drawRoundRect(color.copy(alpha = 0.35f), Offset.Zero, Size(bodyW, size.height), r)
+            drawRoundRect(fill, Offset.Zero, Size(bodyW * level / 100f, size.height), r)
+            val txt = tm.measure("$level", TextStyle(fontSize = 9.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center))
+            val o = Offset((bodyW - txt.size.width) / 2, (size.height - txt.size.height) / 2)
+            if (fill == color) drawText(txt, Color.Black, o, blendMode = BlendMode.DstOut)
+            else drawText(txt, Color.White, o)
+        } else {
+            val sw = 1.dp.toPx()
+            drawRoundRect(color.copy(alpha = 0.4f), Offset(sw / 2, sw / 2), Size(bodyW - sw, size.height - sw), r, style = Stroke(sw))
+            val pad = 2.dp.toPx()
+            drawRoundRect(fill, Offset(pad, pad), Size((bodyW - pad * 2) * level / 100f, size.height - pad * 2), CornerRadius(r.x * 0.6f))
+        }
+        drawRoundRect(
+            color.copy(alpha = 0.4f), Offset(size.width - nubW, size.height * 0.33f),
+            Size(nubW, size.height * 0.34f), CornerRadius(nubW)
+        )
+    }
+}
+
+@Composable
+fun BoltIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(7.dp, 11.dp)) {
+    val w = size.width; val h = size.height
+    drawPath(Path().apply {
+        moveTo(w * 0.62f, 0f); lineTo(0f, h * 0.58f); lineTo(w * 0.45f, h * 0.58f)
+        lineTo(w * 0.35f, h); lineTo(w, h * 0.4f); lineTo(w * 0.55f, h * 0.4f); close()
+    }, color)
+}
+
+@Composable
+fun MoonIcon(color: Color, modifier: Modifier = Modifier) =
+    Canvas(modifier.size(11.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+        drawCircle(color, size.minDimension / 2)
+        drawCircle(Color.Black, size.minDimension * 0.42f, Offset(size.width * 0.72f, size.height * 0.28f), blendMode = BlendMode.DstOut)
+    }
+
+@Composable
+fun BellSlashIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(12.dp)) {
+    val w = size.width; val h = size.height
+    drawPath(Path().apply {
+        moveTo(w * 0.5f, h * 0.08f)
+        cubicTo(w * 0.22f, h * 0.08f, w * 0.2f, h * 0.35f, w * 0.2f, h * 0.55f)
+        lineTo(w * 0.08f, h * 0.75f); lineTo(w * 0.92f, h * 0.75f); lineTo(w * 0.8f, h * 0.55f)
+        cubicTo(w * 0.8f, h * 0.35f, w * 0.78f, h * 0.08f, w * 0.5f, h * 0.08f); close()
+    }, color)
+    drawCircle(color, w * 0.11f, Offset(w * 0.5f, h * 0.86f))
+    drawLine(Color.Black.copy(alpha = 0f), Offset.Zero, Offset.Zero)
+    drawLine(color, Offset(w * 0.05f, h * 0.05f), Offset(w * 0.95f, h * 0.95f), 1.6.dp.toPx(), StrokeCap.Round)
+}
+
+// ------------------------------------------------------------------ status bar
+/**
+ * iOS status bar. Left: time. Middle: space for the Dynamic Island. Right: signal, Wi-Fi, battery.
+ * Always laid out LTR like iOS, even in Arabic.
+ */
+@Composable
+fun StatusBar(color: Color, modifier: Modifier = Modifier, height: Float = 48f) {
+    val now = rememberNow()
+    val s = Prefs.sbScale
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier.fillMaxWidth().height(height.dp).padding(horizontal = Prefs.sbSidePadding.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                BasicText(
+                    timeText(now),
+                    style = TextStyle(color = color, fontSize = (16.5f * s).sp, fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal, letterSpacing = (-0.2).sp)
+                )
+            }
+            Spacer(Modifier.width((Prefs.islandWidth + 16).dp))
+            Row(
+                Modifier.weight(1f).graphicsLayer { scaleX = s; scaleY = s },
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (Prefs.sbSilent && SystemState.dnd) MoonIcon(color)
+                else if (Prefs.sbSilent && SystemState.silent) BellSlashIcon(color)
+                if (Prefs.sbCell) {
+                    when {
+                        SystemState.airplane -> BasicText("✈", style = TextStyle(color = color, fontSize = 13.sp))
+                        !SystemState.hasSim -> BasicText(tr2("No SIM", "لا شريحة"), style = TextStyle(color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+                        else -> CellIcon(SystemState.cellLevel, color)
+                    }
+                }
+                if (Prefs.sbWifi && SystemState.wifiOn) WifiIcon(SystemState.wifiLevel, color)
+                else if (Prefs.sbWifi && SystemState.mobileData && !SystemState.airplane)
+                    BasicText("5G", style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                if (Prefs.sbBattery) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (Prefs.sbPercent == 2) {
+                        BasicText("${SystemState.battery}%", style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium))
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    BatteryIcon(SystemState.battery, SystemState.charging, color, Prefs.sbPercent == 1)
+                    if (SystemState.charging) { Spacer(Modifier.width(1.dp)); BoltIcon(color) }
+                }
+            }
+        }
+    }
+}
+
+private fun tr2(en: String, ar: String) = com.glass.launcher.core.tr(en, ar)
+
+@Suppress("unused")
+private fun DrawScope.noop() = Unit
+
+@Composable
+fun FillBox(content: @Composable () -> Unit) = Box(Modifier.fillMaxSize()) { content() }

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Glass Launcher</string>
+    <string name="overlay_service">الجزيرة الديناميكية وشريط التنقل</string>
+    <string name="overlay_desc">يرسم الجزيرة الديناميكية وشريط الحالة وشريط التنقل بالإيماءات فوق كل التطبيقات، وينفذ أوامر الرئيسية / الرجوع / التطبيقات الأخيرة عند استخدام الإيماءات. لا يقرأ أي محتوى من الشاشة.</string>
+</resources>
