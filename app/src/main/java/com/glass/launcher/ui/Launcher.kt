@@ -2,7 +2,10 @@ package com.glass.launcher.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -46,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -96,10 +102,10 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     var spotlight by remember { mutableStateOf(false) }
     var settings by settingsOpen
 
-    // wallpaper (debounced so sliders stay smooth)
-    LaunchedEffect(Prefs.wallpaper, Prefs.glassBlur, Prefs.glassSaturation) { delay(250); Wallpaper.load(ctx) }
+    // Wallpaper (debounced so sliders stay smooth)
+    LaunchedEffect(Prefs.wallpaper, Prefs.glassBlur, Prefs.glassSaturation) { delay(220); Wallpaper.load(ctx) }
 
-    // camera cut-out → island & status bar geometry
+    // Camera cut-out → island & status bar clearance geometry
     var cut by remember { mutableStateOf<android.graphics.Rect?>(null) }
     DisposableEffect(view) {
         val r = Runnable { cut = view.rootWindowInsets?.displayCutout?.boundingRectTop?.takeIf { !it.isEmpty } }
@@ -108,31 +114,86 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     val sbInset = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp() }
     val navInset = with(density) { WindowInsets.navigationBarsIgnoringVisibility.getBottom(this).toDp() }
     val cutCy = cut?.let { with(density) { it.exactCenterY().toDp() } }
-    val sbHeight = maxOf(sbInset, (cutCy ?: 0.dp) * 2, 40.dp)
-    val fg = if (SystemState.wallpaperDarkTop) Color.White else Color.Black
+    val islandBottom = (cutCy ?: (sbInset / 2)) + (Prefs.islandHeight.dp / 2) + Prefs.islandY.dp.coerceAtLeast(0.dp)
+    val sbHeight = maxOf(sbInset, islandBottom + 4.dp, 42.dp)
+    val fg = when (Prefs.sbColorMode) {
+        1 -> Color.White
+        2 -> Color(0xFF111114)
+        else -> if (SystemState.wallpaperDarkTop) Color.White else Color(0xFF111114)
+    }
 
     val byKey by remember { derivedStateOf { Apps.all.associateBy { it.key } } }
     val home = Prefs.homeApps.mapNotNull { byKey[it] }.filter { it.key !in Prefs.hiddenApps }
     val dock = Prefs.dockApps.mapNotNull { byKey[it] }.take(Prefs.dockCount)
     val widgets = Prefs.clockWidget || Prefs.batteryWidget
     val cap = Prefs.columns * Prefs.rows
-    val cap0 = if (widgets) Prefs.columns * (Prefs.rows - 2) else cap
+    val cap0 = if (widgets) Prefs.columns * (Prefs.rows - 2).coerceAtLeast(1) else cap
     val pages = buildList {
         add(home.take(cap0))
         home.drop(cap0).chunked(cap).forEach { add(it) }
     }
     val pageCount = pages.size + if (Prefs.appLibrary) 1 else 0
     val pager = rememberPagerState { pageCount }
+    val pagerFling = PagerDefaults.flingBehavior(
+        state = pager,
+        snapAnimationSpec = spring(dampingRatio = 0.86f, stiffness = 420f)
+    )
+
+    // Smooth progress into App Library (0f on Home pages -> 1f on App Library)
+    val appLibProgress by remember(pageCount) {
+        derivedStateOf {
+            if (!Prefs.appLibrary || pageCount <= 1) 0f
+            else {
+                val libIdx = pageCount - 1
+                val cur = pager.currentPage + pager.currentPageOffsetFraction
+                (1f - (libIdx - cur)).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    // iOS SpringBoard App Launch Zoom & Home-Return Settle Physics
+    val launchZoom = remember { Animatable(0f) }
+    val wallSettle = remember { Animatable(1f) }
+    val gridSettle = remember { Animatable(1f) }
+    val iconBounce = remember { Animatable(1f) }
+
+    LaunchedEffect(SystemState.launchTrigger) {
+        if (SystemState.launchTrigger == 0L || !Prefs.iosAnimations) return@LaunchedEffect
+        launchZoom.snapTo(0f)
+        launchZoom.animateTo(1f, tween((190 / Prefs.animSpeed).toInt().coerceAtLeast(90), easing = FastOutSlowInEasing))
+        delay(350)
+        launchZoom.snapTo(0f)
+    }
+
+    LaunchedEffect(SystemState.homeReturnTrigger) {
+        if (SystemState.homeReturnTrigger == 0L || !Prefs.iosAnimations) return@LaunchedEffect
+        launchZoom.snapTo(0f)
+        val stiffScale = Prefs.animSpeed.coerceIn(0.6f, 1.6f)
+        launch {
+            wallSettle.snapTo(1.075f)
+            wallSettle.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 260f * stiffScale))
+        }
+        launch {
+            gridSettle.snapTo(1.065f)
+            gridSettle.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 330f * stiffScale))
+        }
+        launch {
+            iconBounce.snapTo(0.84f)
+            iconBounce.animateTo(1f, spring(dampingRatio = 0.64f, stiffness = 430f * stiffScale))
+        }
+    }
 
     val overlay = menu != null || spotlight
-    val blur by animateDpAsState(if (overlay) 28.dp else 0.dp, tween(260), label = "blur")
+    val blur by animateDpAsState(if (overlay) 26.dp else 0.dp, tween(240), label = "blur")
 
     fun closeAll() { menu = null; spotlight = false; editing = false; selected = null }
     LaunchedEffect(Unit) {
         homeEvents.collect {
             val wasIdle = !overlay && !editing && !settings
             closeAll(); settings = false
-            if (wasIdle && pager.currentPage != 0) pager.animateScrollToPage(0)
+            if (wasIdle && pager.currentPage != 0) {
+                pager.animateScrollToPage(0, animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f))
+            }
         }
     }
     BackHandler(enabled = overlay || editing) { closeAll() }
@@ -148,16 +209,55 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val screenH = with(density) { maxHeight.toPx() }
-        Wallpaper.sharp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = Prefs.wallpaperDim)))
+        val screenW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val screenH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val b = SystemState.launchingBounds
+        val origin = if (!b.isEmpty) {
+            TransformOrigin((b.center.x / screenW).coerceIn(0.1f, 0.9f), (b.center.y / screenH).coerceIn(0.1f, 0.9f))
+        } else TransformOrigin.Center
 
-        Column(Modifier.fillMaxSize().blur(blur)) {
-            if (Prefs.sbEnabled) StatusBar(fg, height = sbHeight.value) else Spacer(Modifier.height(sbHeight))
-            HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1) { p ->
+        val wallScale = wallSettle.value * (1f + 0.04f * launchZoom.value)
+        Wallpaper.sharp?.let {
+            Image(
+                it, null,
+                Modifier.fillMaxSize().graphicsLayer { scaleX = wallScale; scaleY = wallScale },
+                contentScale = ContentScale.Crop
+            )
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = Prefs.wallpaperDim + 0.14f * appLibProgress)))
+
+        val combinedScale = gridSettle.value * (1f + 0.09f * launchZoom.value)
+        val combinedAlpha = (1f - 0.15f * launchZoom.value).coerceIn(0f, 1f)
+
+        Column(
+            Modifier.fillMaxSize()
+                .blur(blur)
+                .graphicsLayer {
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    alpha = combinedAlpha
+                    transformOrigin = origin
+                }
+        ) {
+            if (Prefs.sbEnabled) StatusBar(fg, height = sbHeight.value, subtleShadow = true)
+            else Spacer(Modifier.height(sbHeight))
+
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.weight(1f),
+                flingBehavior = pagerFling,
+                beyondViewportPageCount = 1
+            ) { p ->
+                val pageOffset = ((pager.currentPage - p) + pager.currentPageOffsetFraction)
                 if (p < pages.size) {
-                    BoxWithConstraints(
+                    Box(
                         Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                val off = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)
+                                val s = 1f - 0.03f * off
+                                scaleX = s; scaleY = s
+                                alpha = 1f - 0.18f * off
+                            }
                             .pointerInput(editing) {
                                 detectTapGestures(
                                     onTap = { if (editing) { editing = false; selected = null } },
@@ -169,42 +269,100 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
                                 detectVerticalDragGestures(
                                     onDragStart = { startY = it.y; total = 0f },
                                     onDragEnd = {
-                                        if (total > 90.dp.toPx()) { if (startY < 70.dp.toPx()) pullNotifications(ctx) else spotlight = true }
+                                        if (total > 82.dp.toPx()) {
+                                            if (startY < 70.dp.toPx()) pullNotifications(ctx) else spotlight = true
+                                        }
                                     },
                                     onVerticalDrag = { _, d -> total += d }
                                 )
                             }
                     ) {
-                        HomePage(pages[p], p == 0 && widgets, editing, selected, maxHeight / Prefs.rows, onTap, onLong, onRemove)
+                        HomePage(
+                            apps = pages[p],
+                            withWidgets = p == 0 && widgets,
+                            editing = editing,
+                            selected = selected,
+                            labelColor = if (SystemState.wallpaperDarkTop) Color.White else Color(0xFF111114),
+                            returnedKey = SystemState.lastLaunchedKey,
+                            returnScale = iconBounce.value,
+                            onTap = onTap,
+                            onLong = onLong,
+                            onRemove = onRemove
+                        )
                     }
-                } else AppLibrary()
+                } else {
+                    Box(
+                        Modifier.fillMaxSize().graphicsLayer {
+                            val s = 0.94f + 0.06f * appLibProgress
+                            scaleX = s; scaleY = s
+                            alpha = 0.35f + 0.65f * appLibProgress
+                        }
+                    ) {
+                        AppLibrary()
+                    }
+                }
             }
-            Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
-                PageDots(pageCount, pager.currentPage) { spotlight = true }
+
+            // Search Pill & Dock glide down smoothly when entering App Library (just like iOS)
+            val dockVis = (1f - appLibProgress * 1.2f).coerceIn(0f, 1f)
+            val dockSlidePx = with(density) { (28.dp * appLibProgress).toPx() }
+            Column(
+                Modifier.fillMaxWidth().graphicsLayer {
+                    alpha = dockVis
+                    translationY = dockSlidePx
+                },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PageDots(pageCount, pager.currentPage) { if (dockVis > 0.5f) spotlight = true }
+                }
+                if (Prefs.dockEnabled && dock.isNotEmpty()) {
+                    Dock(
+                        apps = dock,
+                        editing = editing,
+                        selected = selected,
+                        returnedKey = SystemState.lastLaunchedKey,
+                        returnScale = iconBounce.value,
+                        onTap = onTap,
+                        onLong = onLong,
+                        onRemove = onRemove
+                    )
+                }
+                val extraThreeButtonNav = if (!SystemState.overlayRunning && navInset > 30.dp) navInset else 0.dp
+                Spacer(Modifier.height(Prefs.dockBottomMargin.dp + extraThreeButtonNav))
             }
-            if (Prefs.dockEnabled && dock.isNotEmpty()) Dock(dock, editing, selected, onTap, onLong, onRemove)
-            Spacer(Modifier.height(maxOf(navInset, Prefs.navZone.dp) + 10.dp))
         }
 
-        // In-app Dynamic Island when the system-wide overlay is not running
+        // In-app Dynamic Island fallback when the system-wide Accessibility overlay is not yet turned on
         if (Prefs.islandEnabled && !SystemState.overlayRunning) {
             val scrW = LocalConfiguration.current.screenWidthDp.dp
             val cx = cut?.let { with(density) { it.exactCenterX().toDp() } - scrW / 2 } ?: 0.dp
-            val top = (cutCy ?: (sbHeight / 2)) - Prefs.islandHeight.dp / 2 + Prefs.islandY.dp
-            Box(Modifier.fillMaxWidth().offset(x = cx + Prefs.islandX.dp, y = top.coerceAtLeast(0.dp)), contentAlignment = Alignment.TopCenter) {
-                DynamicIsland(onLongPress = { settings = true })
+            val top = (cutCy ?: (sbInset / 2).coerceAtLeast(18.dp)) - Prefs.islandHeight.dp / 2 + Prefs.islandY.dp
+            Box(
+                Modifier.fillMaxWidth().offset(x = cx + Prefs.islandX.dp, y = top.coerceAtLeast(2.dp)),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                DynamicIsland(onOpenSettings = { settings = true })
             }
         }
 
-        // Edit mode buttons
-        AnimatedVisibility(editing, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.padding(top = sbHeight + 4.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                Glass(Modifier.height(34.dp).pressable { settings = true; editing = false }, CircleShape) {
-                    Txt(tr("Settings", "الإعدادات"), 15f, textColor(), FontWeight.SemiBold, Modifier.align(Alignment.Center).padding(horizontal = 16.dp))
+        // Edit mode top pills
+        AnimatedVisibility(
+            editing,
+            enter = fadeIn(tween(180)) + scaleIn(spring(0.75f, 450f), 0.85f),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier.padding(top = sbHeight + 2.dp)
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                Glass(Modifier.height(32.dp).pressable { settings = true; editing = false }, CircleShape) {
+                    Txt(tr("Settings", "الإعدادات"), 14.5f, textColor(), FontWeight.SemiBold, Modifier.align(Alignment.Center).padding(horizontal = 16.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                Glass(Modifier.height(34.dp).pressable { editing = false; selected = null }, CircleShape) {
-                    Txt(tr("Done", "تم"), 15f, textColor(), FontWeight.SemiBold, Modifier.align(Alignment.Center).padding(horizontal = 18.dp))
+                Glass(Modifier.height(32.dp).pressable { editing = false; selected = null }, CircleShape) {
+                    Txt(tr("Done", "تم"), 14.5f, textColor(), FontWeight.SemiBold, Modifier.align(Alignment.Center).padding(horizontal = 18.dp))
                 }
             }
         }
@@ -212,10 +370,18 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
         menu?.let { (a, r) ->
             ContextMenu(a, r, screenH, onDismiss = { menu = null }, onEdit = { menu = null; editing = true })
         }
-        AnimatedVisibility(spotlight, enter = fadeIn() + scaleIn(initialScale = 0.96f), exit = fadeOut() + scaleOut(targetScale = 0.96f)) {
+        AnimatedVisibility(
+            spotlight,
+            enter = fadeIn(tween(200)) + slideInVertically(spring(0.82f, 420f)) { -it / 5 } + scaleIn(spring(0.82f, 420f), 0.95f),
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 6 } + scaleOut(tween(160), 0.96f)
+        ) {
             Spotlight(onClose = { spotlight = false }, onOpenSettings = { settings = true })
         }
-        AnimatedVisibility(settings, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+        AnimatedVisibility(
+            settings,
+            enter = slideInVertically(spring(0.86f, 380f)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(180))
+        ) {
             SettingsScreen(onClose = { settings = false })
         }
     }

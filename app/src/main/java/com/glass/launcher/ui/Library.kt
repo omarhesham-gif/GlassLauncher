@@ -3,6 +3,13 @@ package com.glass.launcher.ui
 import android.app.SearchManager
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +17,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,10 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -97,6 +107,9 @@ fun suggestions(n: Int): List<AppItem> {
 fun AppLibrary() {
     var query by remember { mutableStateOf("") }
     var open by remember { mutableStateOf<Pair<String, List<AppItem>>?>(null) }
+    var lastOpen by remember { mutableStateOf<Pair<String, List<AppItem>>?>(null) }
+    if (open != null) lastOpen = open
+
     val apps = visibleApps()
     val groups = remember(apps.size, Prefs.launchCounts) {
         buildList {
@@ -106,40 +119,50 @@ fun AppLibrary() {
         }.filter { it.second.isNotEmpty() }
     }
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(64.dp))
+        Column(Modifier.fillMaxSize().padding(horizontal = Prefs.gridSideMargin.dp.coerceIn(16.dp, 26.dp))) {
+            Spacer(Modifier.height(Prefs.gridTopPadding.dp + 8.dp))
             SearchField(query, { query = it }, tr("App Library", "مكتبة التطبيقات"))
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             if (query.isNotBlank()) {
-                Glass(Modifier.fillMaxWidth().weight(1f).padding(bottom = 110.dp), RoundedCornerShape(24.dp)) {
+                Glass(Modifier.fillMaxWidth().weight(1f).padding(bottom = 16.dp), RoundedCornerShape(26.dp)) {
                     LazyColumn(Modifier.fillMaxSize().padding(8.dp)) {
                         items(search(query), key = { it.key }) { a -> AppRow(a) }
                     }
                 }
             } else {
                 BoxWithConstraints(Modifier.weight(1f)) {
-                    val tile = (maxWidth - 18.dp) / 2
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    val gap = 18.dp
+                    val tile = (maxWidth - gap) / 2
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(gap)) {
                         items(groups.chunked(2)) { pair ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                                 pair.forEach { (name, list) -> Folder(name, list, tile) { open = name to list } }
                             }
                         }
-                        item { Spacer(Modifier.height(130.dp)) }
+                        item { Spacer(Modifier.height(24.dp)) }
                     }
                 }
             }
         }
-        open?.let { (name, list) ->
+
+        AnimatedVisibility(
+            visible = open != null,
+            enter = fadeIn(tween(180)) + scaleIn(spring(dampingRatio = 0.76f, stiffness = 420f), initialScale = 0.80f),
+            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.85f)
+        ) {
+            val (name, list) = lastOpen ?: return@AnimatedVisibility
             Box(Modifier.fillMaxSize().background(Color(0x55000000)).pressable { open = null }, contentAlignment = Alignment.Center) {
-                Glass(Modifier.padding(22.dp).fillMaxWidth(), RoundedCornerShape(36.dp), tint = Prefs.glassTint + 0.15f) {
-                    Column(Modifier.padding(18.dp)) {
+                Glass(Modifier.padding(22.dp).fillMaxWidth(), RoundedCornerShape(36.dp), tint = Prefs.glassTint + 0.16f) {
+                    Column(Modifier.padding(20.dp)) {
                         Txt(name, 24f, textColor(), FontWeight.Bold)
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(16.dp))
                         list.chunked(4).take(6).forEach { row ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                                row.forEach { a -> Box(Modifier.weight(1f), Alignment.Center) { AppIcon(a, labelColor = textColor(), iconSize = 56.dp) } }
-                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                for (c in 0 until 4) {
+                                    val a = row.getOrNull(c)
+                                    if (a != null) AppIcon(a, labelColor = textColor(), iconSize = 56.dp)
+                                    else Spacer(Modifier.width(56.dp))
+                                }
                             }
                         }
                     }
@@ -152,43 +175,55 @@ fun AppLibrary() {
 @Composable
 private fun Folder(name: String, list: List<AppItem>, size: Dp, onOpen: () -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Glass(Modifier.size(size), RoundedCornerShape(30.dp)) {
-            val cell = (size - 36.dp) / 2
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glass(Modifier.size(size), RoundedCornerShape(28.dp)) {
+            val cell = (size - 38.dp) / 2
+            Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (r in 0..1) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (c in 0..1) {
                         val i = r * 2 + c
                         if (i == 3 && list.size > 4) {
                             Box(Modifier.size(cell).pressable(onClick = onOpen)) {
-                                Column(Modifier.fillMaxSize().padding(3.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Column(Modifier.fillMaxSize().padding(2.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                     list.drop(3).take(4).chunked(2).forEach { row ->
                                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            row.forEach { IconImage(it, (cell - 11.dp) / 2) }
+                                            row.forEach { IconImage(it, (cell - 9.dp) / 2) }
                                         }
                                     }
                                 }
                             }
                         } else list.getOrNull(i)?.let { a ->
-                            Box(Modifier.size(cell).pressable { Apps.launch(ctx, a) }) { IconImage(a, cell) }
+                            var b by remember { mutableStateOf(Rect.Zero) }
+                            Box(
+                                Modifier.size(cell)
+                                    .onGloballyPositioned { b = it.boundsInRoot() }
+                                    .pressable { Apps.launch(ctx, a, view, b) }
+                            ) { IconImage(a, cell) }
                         } ?: Spacer(Modifier.size(cell))
                     }
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
-        Txt(name, 12.5f, Color.White, FontWeight.Medium, maxLines = 1)
+        Txt(name, 12f, Color.White, FontWeight.Medium, maxLines = 1)
     }
 }
 
 @Composable
 private fun AppRow(a: AppItem) {
     val ctx = LocalContext.current
+    val view = LocalView.current
+    var b by remember { mutableStateOf(Rect.Zero) }
     Row(
-        Modifier.fillMaxWidth().height(56.dp).pressable { Apps.launch(ctx, a) }.padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().height(56.dp)
+            .pressable { Apps.launch(ctx, a, view, b) }
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconImage(a, 40.dp)
+        Box(Modifier.onGloballyPositioned { b = it.boundsInRoot() }) {
+            IconImage(a, 42.dp)
+        }
         Spacer(Modifier.width(14.dp))
         Txt(a.label, 16f, textColor(), maxLines = 1)
     }
@@ -198,26 +233,40 @@ private fun AppRow(a: AppItem) {
 @Composable
 fun Spotlight(onClose: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var q by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val kb = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus(); kb?.show() } }
     val results = search(q)
     fun go(i: Intent) { runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }; onClose() }
-    Box(Modifier.fillMaxSize().background(Color(0x40000000)).pressable { kb?.hide(); onClose() }) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(44.dp))
-            SearchField(q, { q = it }, tr("Search", "بحث"), focus = focus,
-                onGo = { results.firstOrNull()?.let { Apps.launch(ctx, it); onClose() } })
-            Spacer(Modifier.height(18.dp))
+
+    Box(Modifier.fillMaxSize().background(Color(0x44000000)).pressable { kb?.hide(); onClose() }) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 18.dp)) {
+            Spacer(Modifier.height(38.dp))
+            SearchField(
+                q, { q = it }, tr("Search", "بحث"), focus = focus,
+                onGo = { results.firstOrNull()?.let { Apps.launch(ctx, it, view, null); onClose() } }
+            )
+            Spacer(Modifier.height(16.dp))
             val list = if (q.isBlank()) suggestions(8) else results.take(8)
             if (list.isNotEmpty()) Glass(Modifier.fillMaxWidth(), RoundedCornerShape(26.dp)) {
-                Column(Modifier.padding(vertical = 12.dp)) {
-                    Txt(if (q.isBlank()) tr("Siri Suggestions", "اقتراحات") else tr("Applications", "التطبيقات"), 13f, subTextColor(), FontWeight.SemiBold, Modifier.padding(start = 16.dp, bottom = 8.dp))
+                Column(Modifier.padding(vertical = 14.dp, horizontal = 16.dp)) {
+                    Txt(
+                        if (q.isBlank()) tr("Siri Suggestions", "اقتراحات") else tr("Applications", "التطبيقات"),
+                        13f, subTextColor(), FontWeight.SemiBold, Modifier.padding(bottom = 10.dp)
+                    )
                     list.chunked(4).forEach { row ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                            row.forEach { a -> Box(Modifier.weight(1f), Alignment.Center) { AppIcon(a, labelColor = textColor(), iconSize = 54.dp, onClick = { Apps.launch(ctx, a); onClose() }) } }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            for (c in 0 until 4) {
+                                val a = row.getOrNull(c)
+                                if (a != null) {
+                                    AppIcon(
+                                        a, labelColor = textColor(), iconSize = 56.dp,
+                                        onClick = { rect -> kb?.hide(); Apps.launch(ctx, a, view, rect); onClose() }
+                                    )
+                                } else Spacer(Modifier.width(56.dp))
+                            }
                         }
                     }
                 }
@@ -249,6 +298,3 @@ private fun ActionRow(label: String, onClick: () -> Unit) = Row(
     Spacer(Modifier.width(12.dp))
     Txt(label, 15.5f, textColor(), maxLines = 1)
 }
-
-@Suppress("unused")
-private fun Modifier.square() = this.aspectRatio(1f)

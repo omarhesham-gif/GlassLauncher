@@ -3,6 +3,7 @@ package com.glass.launcher
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -28,6 +29,7 @@ class GlassApp : Application() {
 class MainActivity : ComponentActivity() {
     private val homeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val settingsOpen = mutableStateOf(false)
+    private var wasPaused = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -36,22 +38,38 @@ class MainActivity : ComponentActivity() {
         SystemState.start(this)
         Apps.start(this)
         // A Home app must never close on Back.
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() {} })
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {}
+        })
         settingsOpen.value = intent?.getBooleanExtra("settings", false) == true
         setContent { LauncherRoot(homeEvents, settingsOpen) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra("settings", false)) settingsOpen.value = true else homeEvents.tryEmit(Unit)
+        if (intent.getBooleanExtra("settings", false)) {
+            settingsOpen.value = true
+        } else {
+            homeEvents.tryEmit(Unit)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        wasPaused = true
     }
 
     override fun onResume() {
         super.onResume()
-        SystemState.foregroundPkg = packageName
+        SystemState.updateForeground(this, packageName)
+        if (wasPaused) {
+            wasPaused = false
+            SystemState.homeReturnTrigger = SystemClock.uptimeMillis()
+        }
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (Prefs.sbEnabled) hide(WindowInsetsCompat.Type.statusBars()) else show(WindowInsetsCompat.Type.statusBars())
+            if (Prefs.sbEnabled) hide(WindowInsetsCompat.Type.statusBars())
+            else show(WindowInsetsCompat.Type.statusBars())
             if (Prefs.navEnabled && SystemState.overlayRunning) hide(WindowInsetsCompat.Type.navigationBars())
             else show(WindowInsetsCompat.Type.navigationBars())
         }

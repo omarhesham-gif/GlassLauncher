@@ -134,9 +134,37 @@ object Apps {
         }
     }
 
-    fun launch(c: Context, a: AppItem, opts: android.os.Bundle? = null) {
+    fun launch(
+        c: Context,
+        a: AppItem,
+        view: android.view.View? = null,
+        bounds: androidx.compose.ui.geometry.Rect? = null,
+    ) {
         Prefs.bumpLaunch(a.key)
-        runCatching { la.startMainActivity(a.component, a.user, null, opts) }
+        var sourceRect: android.graphics.Rect? = null
+        var opts: android.os.Bundle? = null
+        if (view != null && bounds != null && !bounds.isEmpty) {
+            SystemState.onAppLaunching(a, bounds)
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            val l = loc[0] + bounds.left.toInt()
+            val t = loc[1] + bounds.top.toInt()
+            val w = bounds.width.toInt().coerceAtLeast(1)
+            val h = bounds.height.toInt().coerceAtLeast(1)
+            sourceRect = android.graphics.Rect(l, t, l + w, t + h)
+            opts = if (Prefs.iosAnimations) {
+                android.app.ActivityOptions.makeClipRevealAnimation(
+                    view, bounds.left.toInt(), bounds.top.toInt(), w, h
+                ).toBundle()
+            } else {
+                android.app.ActivityOptions.makeScaleUpAnimation(
+                    view, bounds.left.toInt(), bounds.top.toInt(), w, h
+                ).toBundle()
+            }
+        } else {
+            SystemState.lastLaunchedKey = a.key
+        }
+        runCatching { la.startMainActivity(a.component, a.user, sourceRect, opts) }
     }
 
     fun appInfo(c: Context, a: AppItem) = runCatching {

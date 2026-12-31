@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -46,9 +47,11 @@ object NavAction {
 }
 
 /**
- * iOS home indicator with gestures:
- *  swipe up → Home · swipe up & pause → Recents · swipe sideways → Back / previous app
- *  double tap & long press → configurable.
+ * iOS home indicator with live iPhone gesture physics:
+ *  - swipe up → Home
+ *  - swipe up & hold (~185ms) → triggers Recents immediately while holding with haptic pop (like iOS)
+ *  - swipe sideways → Back / previous app
+ *  - double tap & long press → configurable
  */
 @Composable
 fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
@@ -70,39 +73,45 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     Box(
         Modifier.fillMaxWidth().height(Prefs.navZone.dp + Prefs.navBottom.dp)
             .pointerInput(Unit) {
-                val th = 46.dp.toPx()
+                val th = 42.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var tx = 0f; var ty = 0f
-                    var moved = false; var longFired = false
-                    var pauseStart = down.uptimeMillis; var lastT = down.uptimeMillis
+                    var moved = false
+                    var actionFired = false
                     while (true) {
-                        val ev = withTimeoutOrNull(480) { awaitPointerEvent() }
+                        val timeout = if (!moved) 460L else 185L
+                        val ev = withTimeoutOrNull(timeout) { awaitPointerEvent() }
                         if (ev == null) {
-                            if (!moved && !longFired) {
-                                longFired = true
-                                NavAction.longPress().takeIf { it != 0 }?.let { haptic(view, true); onAction(it) }
+                            if (!actionFired) {
+                                if (!moved) {
+                                    actionFired = true
+                                    NavAction.longPress().takeIf { it != 0 }?.let { haptic(view, true); onAction(it) }
+                                } else if (-ty > th * 1.15f && abs(tx) < -ty) {
+                                    // Swipe up & hold -> trigger Recents live while finger is held!
+                                    actionFired = true
+                                    haptic(view, true)
+                                    onAction(NavAction.RECENTS)
+                                }
                             }
                             continue
                         }
                         val c = ev.changes.firstOrNull() ?: break
-                        if (!c.pressed) { lastT = c.uptimeMillis; break }
+                        if (!c.pressed) break
                         val d = c.positionChange(); c.consume()
                         tx += d.x; ty += d.y
                         if (abs(tx) + abs(ty) > viewConfiguration.touchSlop) moved = true
-                        if (abs(d.x) + abs(d.y) > 1.5f) pauseStart = c.uptimeMillis
-                        lastT = c.uptimeMillis
                         scope.launch { lift.snapTo((-ty).coerceAtLeast(0f)) }
                         scope.launch { side.snapTo(tx) }
                     }
-                    scope.launch { lift.animateTo(0f, spring(0.5f, 500f)) }
-                    scope.launch { side.animateTo(0f, spring(0.5f, 500f)) }
+                    scope.launch { lift.animateTo(0f, spring(0.58f, 480f)) }
+                    scope.launch { side.animateTo(0f, spring(0.58f, 480f)) }
                     val up = -ty
                     when {
-                        longFired -> Unit
-                        up > th -> {
+                        actionFired -> Unit
+                        up > th && up >= abs(tx) * 0.8f -> {
                             haptic(view)
-                            onAction(if (lastT - pauseStart > 200 && up > th * 1.6f) NavAction.RECENTS else NavAction.HOME)
+                            onAction(NavAction.HOME)
                         }
                         abs(tx) > th -> NavAction.side().takeIf { it != 0 }?.let { haptic(view); onAction(it) }
                         !moved -> {
@@ -121,10 +130,11 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
         Box(
             Modifier.padding(bottom = Prefs.navBottom.dp)
                 .graphicsLayer {
-                    translationY = -lift.value * 0.22f
-                    translationX = side.value * 0.3f
-                    val s = 1f + (lift.value / 900f).coerceAtMost(0.25f)
-                    scaleX = s; scaleY = s
+                    translationY = -lift.value * 0.24f
+                    translationX = side.value * 0.32f
+                    val sx = 1f + (abs(side.value) / 900f).coerceAtMost(0.18f) + (lift.value / 1100f).coerceAtMost(0.16f)
+                    val sy = 1f + (lift.value / 700f).coerceAtMost(0.32f)
+                    scaleX = sx; scaleY = sy
                 }
                 .width(Prefs.navWidth.dp).height(thick)
                 .shadow(if (glass) 6.dp else 0.dp, CircleShape)
@@ -132,7 +142,7 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
                     if (glass) Modifier.background(color.copy(alpha = color.alpha * 0.35f), CircleShape)
                         .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
                     else Modifier
-                        .border(0.6.dp, (if (color.red > 0.5f) Color.Black else Color.White).copy(alpha = 0.12f), CircleShape)
+                        .border(0.6.dp, (if (color.red > 0.5f) Color.Black else Color.White).copy(alpha = 0.14f), CircleShape)
                         .background(color, CircleShape)
                 )
         )
@@ -152,7 +162,12 @@ private fun ButtonsNav(color: Color, onAction: (Int) -> Unit) = Box(
         horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
     ) {
         for (k in listOf(NavAction.BACK, NavAction.HOME, NavAction.RECENTS)) {
-            Box(Modifier.size(44.dp).pressable(onLongClick = if (k == NavAction.HOME) ({ NavAction.longPress().takeIf { it != 0 }?.let(onAction) }) else null) { onAction(k) }, contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(44.dp).pressable(
+                    onLongClick = if (k == NavAction.HOME) ({ NavAction.longPress().takeIf { it != 0 }?.let(onAction) }) else null
+                ) { onAction(k) },
+                contentAlignment = Alignment.Center
+            ) {
                 Canvas(Modifier.size(18.dp)) {
                     val sw = 2.2.dp.toPx()
                     when (k) {
@@ -162,14 +177,10 @@ private fun ButtonsNav(color: Color, onAction: (Int) -> Unit) = Box(
                         }
                         NavAction.HOME -> drawCircle(color, size.minDimension / 2 - sw, style = Stroke(sw))
                         else -> drawRoundRect(color, Offset(sw, sw), size.copy(size.width - sw * 2, size.height - sw * 2),
-                            androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()), style = Stroke(sw))
+                            CornerRadius(4.dp.toPx()), style = Stroke(sw))
                     }
                 }
             }
         }
     }
 }
-
-@Suppress("unused")
-@Composable
-private fun Fill() = Box(Modifier.fillMaxSize())

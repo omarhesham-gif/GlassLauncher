@@ -69,6 +69,6 @@ class GlassNotificationListener : NotificationListenerService() {
         val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
         val text = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         val icon = runCatching { packageManager.getApplicationIcon(sbn.packageName) }.getOrNull()
-        SystemState.flash = Flash(Flash.NOTIF, sbn.packageName, title, text, icon)
+        SystemState.flash = Flash(Flash.NOTIF, sbn.packageName, title, text, icon, intent = n.contentIntent)
     }
 }

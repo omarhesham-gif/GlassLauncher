@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
@@ -24,22 +25,22 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.runtime.CompositionLocalProvider
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
+import com.glass.launcher.core.tr
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -77,7 +78,6 @@ fun WifiIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(m
     val c = Offset(size.width / 2, size.height * 0.98f)
     val maxR = size.height * 0.98f
     val th = maxR * 0.2f
-    // inner wedge
     val r0 = maxR * 0.33f
     drawArc(col(color, level >= 1), -135f, 90f, true, Offset(c.x - r0, c.y - r0), Size(r0 * 2, r0 * 2))
     for (i in 1..2) {
@@ -104,22 +104,22 @@ fun BatteryIcon(level: Int, charging: Boolean, color: Color, percentInside: Bool
     Canvas(modifier.size(27.dp, 13.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
         val nubW = size.width * 0.07f
         val bodyW = size.width - nubW - 1.dp.toPx()
-        val r = CornerRadius(size.height * 0.3f)
+        val r = CornerRadius(size.height * 0.32f)
         if (percentInside) {
-            drawRoundRect(color.copy(alpha = 0.35f), Offset.Zero, Size(bodyW, size.height), r)
-            drawRoundRect(fill, Offset.Zero, Size(bodyW * level / 100f, size.height), r)
+            drawRoundRect(color.copy(alpha = 0.38f), Offset.Zero, Size(bodyW, size.height), r)
+            drawRoundRect(fill, Offset.Zero, Size(bodyW * (level.coerceIn(4, 100) / 100f), size.height), r)
             val txt = tm.measure("$level", TextStyle(fontSize = 9.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center))
             val o = Offset((bodyW - txt.size.width) / 2, (size.height - txt.size.height) / 2)
             if (fill == color) drawText(txt, Color.Black, o, blendMode = BlendMode.DstOut)
             else drawText(txt, Color.White, o)
         } else {
             val sw = 1.dp.toPx()
-            drawRoundRect(color.copy(alpha = 0.4f), Offset(sw / 2, sw / 2), Size(bodyW - sw, size.height - sw), r, style = Stroke(sw))
+            drawRoundRect(color.copy(alpha = 0.42f), Offset(sw / 2, sw / 2), Size(bodyW - sw, size.height - sw), r, style = Stroke(sw))
             val pad = 2.dp.toPx()
             drawRoundRect(fill, Offset(pad, pad), Size((bodyW - pad * 2) * level / 100f, size.height - pad * 2), CornerRadius(r.x * 0.6f))
         }
         drawRoundRect(
-            color.copy(alpha = 0.4f), Offset(size.width - nubW, size.height * 0.33f),
+            color.copy(alpha = 0.42f), Offset(size.width - nubW, size.height * 0.33f),
             Size(nubW, size.height * 0.34f), CornerRadius(nubW)
         )
     }
@@ -151,19 +151,57 @@ fun BellSlashIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier
         cubicTo(w * 0.8f, h * 0.35f, w * 0.78f, h * 0.08f, w * 0.5f, h * 0.08f); close()
     }, color)
     drawCircle(color, w * 0.11f, Offset(w * 0.5f, h * 0.86f))
-    drawLine(Color.Black.copy(alpha = 0f), Offset.Zero, Offset.Zero)
     drawLine(color, Offset(w * 0.05f, h * 0.05f), Offset(w * 0.95f, h * 0.95f), 1.6.dp.toPx(), StrokeCap.Round)
+}
+
+@Composable
+fun BellIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(12.dp)) {
+    val w = size.width; val h = size.height
+    drawPath(Path().apply {
+        moveTo(w * 0.5f, h * 0.08f)
+        cubicTo(w * 0.22f, h * 0.08f, w * 0.2f, h * 0.35f, w * 0.2f, h * 0.58f)
+        lineTo(w * 0.08f, h * 0.76f); lineTo(w * 0.92f, h * 0.76f); lineTo(w * 0.8f, h * 0.58f)
+        cubicTo(w * 0.8f, h * 0.35f, w * 0.78f, h * 0.08f, w * 0.5f, h * 0.08f); close()
+    }, color)
+    drawCircle(color, w * 0.12f, Offset(w * 0.5f, h * 0.87f))
+}
+
+@Composable
+fun TorchIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(14.dp, 16.dp)) {
+    val w = size.width; val h = size.height
+    drawRoundRect(color, Offset(w * 0.2f, 0f), Size(w * 0.6f, h * 0.22f), CornerRadius(2.dp.toPx()))
+    drawPath(Path().apply {
+        moveTo(w * 0.22f, h * 0.26f); lineTo(w * 0.78f, h * 0.26f)
+        lineTo(w * 0.64f, h * 0.48f); lineTo(w * 0.64f, h * 0.96f)
+        lineTo(w * 0.36f, h * 0.96f); lineTo(w * 0.36f, h * 0.48f); close()
+    }, color)
+}
+
+@Composable
+fun HeadsetIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.size(16.dp)) {
+    val w = size.width; val h = size.height
+    val sw = 2.dp.toPx()
+    drawArc(color, 180f, 180f, false, Offset(sw, sw), Size(w - sw * 2, h * 0.85f), style = Stroke(sw, cap = StrokeCap.Round))
+    drawRoundRect(color, Offset(sw * 0.4f, h * 0.48f), Size(w * 0.22f, h * 0.42f), CornerRadius(3.dp.toPx()))
+    drawRoundRect(color, Offset(w - w * 0.22f - sw * 0.4f, h * 0.48f), Size(w * 0.22f, h * 0.42f), CornerRadius(3.dp.toPx()))
 }
 
 // ------------------------------------------------------------------ status bar
 /**
- * iOS status bar. Left: time. Middle: space for the Dynamic Island. Right: signal, Wi-Fi, battery.
- * Always laid out LTR like iOS, even in Arabic.
+ * iOS status bar. Left: time. Middle: space for the Dynamic Island (in portrait).
+ * Right: signal, Wi-Fi, battery. Completely transparent by default with subtle contrast shadow.
  */
 @Composable
-fun StatusBar(color: Color, modifier: Modifier = Modifier, height: Float = 48f) {
+fun StatusBar(
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Float = 48f,
+    centerGapDp: Float = Prefs.islandWidth + 16f,
+    subtleShadow: Boolean = true,
+) {
     val now = rememberNow()
     val s = Prefs.sbScale
+    val textShadow = if (subtleShadow && color == Color.White) Shadow(Color(0x66000000), Offset(0f, 1f), 3f) else null
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
             modifier.fillMaxWidth().height(height.dp).padding(horizontal = Prefs.sbSidePadding.dp),
@@ -172,10 +210,16 @@ fun StatusBar(color: Color, modifier: Modifier = Modifier, height: Float = 48f) 
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 BasicText(
                     timeText(now),
-                    style = TextStyle(color = color, fontSize = (16.5f * s).sp, fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal, letterSpacing = (-0.2).sp)
+                    style = TextStyle(
+                        color = color,
+                        fontSize = (16f * s).sp,
+                        fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal,
+                        letterSpacing = (-0.2).sp,
+                        shadow = textShadow
+                    )
                 )
             }
-            Spacer(Modifier.width((Prefs.islandWidth + 16).dp))
+            if (centerGapDp > 0f) Spacer(Modifier.width(centerGapDp.dp))
             Row(
                 Modifier.weight(1f).graphicsLayer { scaleX = s; scaleY = s },
                 horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
@@ -185,31 +229,26 @@ fun StatusBar(color: Color, modifier: Modifier = Modifier, height: Float = 48f) 
                 else if (Prefs.sbSilent && SystemState.silent) BellSlashIcon(color)
                 if (Prefs.sbCell) {
                     when {
-                        SystemState.airplane -> BasicText("✈", style = TextStyle(color = color, fontSize = 13.sp))
-                        !SystemState.hasSim -> BasicText(tr2("No SIM", "لا شريحة"), style = TextStyle(color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium))
+                        SystemState.airplane -> BasicText("✈", style = TextStyle(color = color, fontSize = 13.sp, shadow = textShadow))
+                        !SystemState.hasSim -> BasicText(tr("No SIM", "لا شريحة"), style = TextStyle(color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
                         else -> CellIcon(SystemState.cellLevel, color)
                     }
                 }
                 if (Prefs.sbWifi && SystemState.wifiOn) WifiIcon(SystemState.wifiLevel, color)
                 else if (Prefs.sbWifi && SystemState.mobileData && !SystemState.airplane)
-                    BasicText("5G", style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                    BasicText("5G", style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, shadow = textShadow))
                 if (Prefs.sbBattery) Row(verticalAlignment = Alignment.CenterVertically) {
                     if (Prefs.sbPercent == 2) {
-                        BasicText("${SystemState.battery}%", style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium))
+                        BasicText("${SystemState.battery}%", style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
                         Spacer(Modifier.width(4.dp))
                     }
                     BatteryIcon(SystemState.battery, SystemState.charging, color, Prefs.sbPercent == 1)
-                    if (SystemState.charging) { Spacer(Modifier.width(1.dp)); BoltIcon(color) }
+                    if (SystemState.charging) { Spacer(Modifier.width(1.5.dp)); BoltIcon(IosGreen) }
                 }
             }
         }
     }
 }
-
-private fun tr2(en: String, ar: String) = com.glass.launcher.core.tr(en, ar)
-
-@Suppress("unused")
-private fun DrawScope.noop() = Unit
 
 @Composable
 fun FillBox(content: @Composable () -> Unit) = Box(Modifier.fillMaxSize()) { content() }

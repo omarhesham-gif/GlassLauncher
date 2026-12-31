@@ -8,6 +8,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,10 +53,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.glass.launcher.core.Apps
+import com.glass.launcher.core.Flash
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
 import com.glass.launcher.core.Wallpaper
@@ -60,41 +73,97 @@ private val iosColors = listOf(
 @Composable
 fun SettingsScreen(onClose: () -> Unit) {
     var page by remember { mutableIntStateOf(0) }
-    BackHandler { if (page != 0) page = 0 else onClose() }
+    BackHandler {
+        if (page == 10) page = 6
+        else if (page != 0) page = 0
+        else onClose()
+    }
     val dark = isDark()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val dir = if (rtl) -1 else 1
     val titles = listOf(
-        tr("Settings", "الإعدادات"), tr("Setup & Permissions", "الإعداد والأذونات"), tr("Wallpaper & Theme", "الخلفية والمظهر"),
-        tr("Liquid Glass", "الزجاج السائل"), tr("Home Screen & Icons", "الشاشة الرئيسية والأيقونات"), tr("Dock & App Library", "الشريط ومكتبة التطبيقات"),
-        tr("Status Bar", "شريط الحالة"), tr("Dynamic Island", "الجزيرة الديناميكية"), tr("Navigation Bar", "شريط التنقل"), tr("Hidden Apps", "التطبيقات المخفية"),
+        tr("Settings", "الإعدادات"),
+        tr("Setup & Permissions", "الإعداد والأذونات"),
+        tr("Wallpaper & Theme", "الخلفية والمظهر"),
+        tr("Liquid Glass", "الزجاج السائل"),
+        tr("Home Screen & Icons", "الشاشة الرئيسية والأيقونات"),
+        tr("Dock & App Library", "الشريط ومكتبة التطبيقات"),
+        tr("Status Bar", "شريط الحالة"),
+        tr("Dynamic Island", "الجزيرة الديناميكية"),
+        tr("Navigation Bar", "شريط التنقل"),
+        tr("Hidden Apps", "التطبيقات المخفية"),
+        tr("Game Apps", "تطبيقات الألعاب"),
     )
     Box(Modifier.fillMaxSize().background(if (dark) Color.Black else Color(0xFFF2F2F7))) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.pressable { if (page != 0) page = 0 else onClose() }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.pressable {
+                        if (page == 10) page = 6
+                        else if (page != 0) page = 0
+                        else onClose()
+                    }.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Canvas(Modifier.size(10.dp, 18.dp)) {
                         val sw = 2.6.dp.toPx()
-                        drawLine(Accent, Offset(size.width, 0f), Offset(0f, size.height / 2), sw, StrokeCap.Round)
-                        drawLine(Accent, Offset(0f, size.height / 2), Offset(size.width, size.height), sw, StrokeCap.Round)
+                        if (rtl) {
+                            drawLine(Accent, Offset(0f, 0f), Offset(size.width, size.height / 2), sw, StrokeCap.Round)
+                            drawLine(Accent, Offset(size.width, size.height / 2), Offset(0f, size.height), sw, StrokeCap.Round)
+                        } else {
+                            drawLine(Accent, Offset(size.width, 0f), Offset(0f, size.height / 2), sw, StrokeCap.Round)
+                            drawLine(Accent, Offset(0f, size.height / 2), Offset(size.width, size.height), sw, StrokeCap.Round)
+                        }
                     }
                     Spacer(Modifier.width(6.dp))
-                    Txt(if (page == 0) tr("Home", "الرئيسية") else titles[0], 17f, Accent)
+                    Txt(
+                        when (page) {
+                            0 -> tr("Home", "الرئيسية")
+                            10 -> titles[6]
+                            else -> titles[0]
+                        },
+                        17f,
+                        Accent
+                    )
                 }
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                Txt(titles[page], 32f, textColor(), FontWeight.Bold, Modifier.padding(start = 4.dp, bottom = 12.dp))
-                when (page) {
-                    0 -> RootPage { page = it }
-                    1 -> SetupPage()
-                    2 -> WallpaperPage()
-                    3 -> GlassPage()
-                    4 -> IconsPage()
-                    5 -> DockPage()
-                    6 -> StatusPage()
-                    7 -> IslandPage()
-                    8 -> NavPage()
-                    9 -> HiddenPage()
+
+            // Authentic iOS directional push/pop navigation transition with parallax
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val pushing = targetState > initialState
+                    if (pushing) {
+                        (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 380f)) { it * dir } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { (-it / 3) * dir } + fadeOut(tween(220)))
+                    } else {
+                        (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 380f)) { (-it / 3) * dir } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it * dir } + fadeOut(tween(180)))
+                    }
+                },
+                label = "settingsNav"
+            ) { p ->
+                Column(
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Txt(titles[p], 32f, textColor(), FontWeight.Bold, Modifier.padding(start = 4.dp, bottom = 12.dp))
+                    when (p) {
+                        0 -> RootPage { page = it }
+                        1 -> SetupPage()
+                        2 -> WallpaperPage()
+                        3 -> GlassPage()
+                        4 -> IconsPage()
+                        5 -> DockPage()
+                        6 -> StatusPage(onPickGames = { page = 10 })
+                        7 -> IslandPage()
+                        8 -> NavPage()
+                        9 -> HiddenPage()
+                        10 -> GamesPickerPage()
+                    }
+                    Spacer(Modifier.height(80.dp))
                 }
-                Spacer(Modifier.height(80.dp))
             }
         }
     }
@@ -139,19 +208,20 @@ private fun RowSeg(label: String?, opts: List<String>, sel: Int, last: Boolean =
 
 @Composable
 private fun RowNav(label: String, color: Color, value: String = "", last: Boolean = false, onClick: () -> Unit) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(Modifier.fillMaxWidth().height(50.dp).pressable(onClick = onClick).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(color))
         Spacer(Modifier.width(14.dp))
         Txt(label, 16f, modifier = Modifier.weight(1f))
         Txt(value, 15f, subTextColor())
         Spacer(Modifier.width(8.dp))
-        Txt("›", 22f, subTextColor())
+        Txt(if (rtl) "‹" else "›", 22f, subTextColor())
     }
     if (!last) Box(Modifier.padding(start = 60.dp).fillMaxWidth().height(0.5.dp).background(subTextColor().copy(alpha = 0.25f)))
 }
 
 @Composable
-private fun WallpaperStrip(height: Int = 150, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+private fun WallpaperStrip(height: Int = 150, content: @Composable BoxScope.() -> Unit) {
     Spacer(Modifier.height(8.dp))
     Box(Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(22.dp))) {
         Wallpaper.sharp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -178,8 +248,9 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 1.0 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.0 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
+        RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
         RowNav(tr("Reset Home Screen layout", "إعادة ترتيب الشاشة الرئيسية"), Color(0xFFFF453A), last = true) {
             Prefs.initialized = false; Prefs.removedApps = emptyList(); Apps.reload(ctx)
@@ -205,8 +276,8 @@ private fun SetupPage() {
         Step(tr("Default Home app", "التطبيق الرئيسي الافتراضي"), isHome) { roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME)) }
     }
     Section(footer = tr(
-        "Required for the Dynamic Island, the status bar over apps and the gesture navigation bar. On Android 14, if the switch is greyed out: App info → ⋮ → Allow restricted settings.",
-        "مطلوب للجزيرة الديناميكية وشريط الحالة فوق التطبيقات وشريط التنقل. في أندرويد 14 لو الزر رمادي: معلومات التطبيق ← ⋮ ← السماح بالإعدادات المقيدة."
+        "Required for the Dynamic Island, the transparent status bar over apps and the gesture navigation bar. On Android 14, if the switch is greyed out: App info → ⋮ → Allow restricted settings.",
+        "مطلوب للجزيرة الديناميكية وشريط الحالة الشفاف فوق التطبيقات وشريط التنقل. في أندرويد 14 لو الزر رمادي: معلومات التطبيق ← ⋮ ← السماح بالإعدادات المقيدة."
     )) {
         Step(tr("Accessibility service", "خدمة إمكانية الوصول"), SystemState.overlayRunning) { open(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
         Divider()
@@ -225,15 +296,15 @@ private fun SetupPage() {
     }
 }
 
-
 @Composable
 private fun Step(label: String, done: Boolean?, onClick: () -> Unit) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(Modifier.fillMaxWidth().height(52.dp).pressable(onClick = onClick).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Txt(label, 16f, modifier = Modifier.weight(1f))
         when (done) {
             true -> Txt("✓ " + tr("On", "مفعّل"), 15f, IosGreen, FontWeight.SemiBold)
             false -> Txt(tr("Turn On", "تفعيل"), 15f, Accent, FontWeight.SemiBold)
-            null -> Txt("›", 22f, subTextColor())
+            null -> Txt(if (rtl) "‹" else "›", 22f, subTextColor())
         }
     }
 }
@@ -296,22 +367,39 @@ private fun GlassPage() {
 private fun IconsPage() {
     val sample = visibleApps().take(4)
     WallpaperStrip(130) {
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            sample.forEach { AppIcon(it, onClick = {}) }
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = Prefs.gridSideMargin.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            sample.forEach { AppIcon(it, iconSize = Prefs.iconSize.dp.coerceAtMost(64.dp), onClick = {}) }
+        }
+    }
+    Section {
+        Row(
+            Modifier.fillMaxWidth().height(50.dp).pressable { Prefs.applyIphoneSpacingPreset() }.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Txt(tr("Apply Exact iPhone Pro Spacing", "تطبيق مسافات وتخطيط الآيفون تلقائيًا"), 15.5f, Accent, FontWeight.SemiBold)
         }
     }
     Section(tr("Icon", "الأيقونة")) {
         RowSeg(tr("Shape", "الشكل"), listOf(tr("Squircle", "iOS"), tr("Circle", "دائرة"), tr("Rounded", "مستدير"), tr("Drop", "قطرة"), tr("Square", "مربع")), Prefs.iconShape) { Prefs.iconShape = it }
         RowSeg(tr("Style", "النمط"), listOf(tr("Default", "افتراضي"), tr("Dark", "داكن"), tr("Tinted", "ملوّن"), tr("Clear", "شفاف")), Prefs.iconStyle) { Prefs.iconStyle = it }
-        RowSlider(tr("Icon size", "حجم الأيقونة"), Prefs.iconSize, 44f..76f, { "${it.toInt()} dp" }) { Prefs.iconSize = it }
+        RowSlider(tr("Icon size", "حجم الأيقونة"), Prefs.iconSize, 46f..72f, { "${it.toInt()} dp" }) { Prefs.iconSize = it }
         RowSwitch(tr("Show labels", "إظهار الأسماء"), Prefs.showLabels) { Prefs.showLabels = it }
         RowSlider(tr("Label size", "حجم الاسم"), Prefs.labelSize, 9f..15f, { "%.1f".format(it) }, last = true) { Prefs.labelSize = it }
     }
-    Section(tr("Grid", "الشبكة")) {
+    Section(tr("Grid & Spacing", "الشبكة والمسافات")) {
         RowSlider(tr("Columns", "الأعمدة"), Prefs.columns.toFloat(), 3f..6f) { Prefs.columns = it.toInt() }
-        RowSlider(tr("Rows", "الصفوف"), Prefs.rows.toFloat(), 4f..8f, last = true) { Prefs.rows = it.toInt() }
+        RowSlider(tr("Rows", "الصفوف"), Prefs.rows.toFloat(), 4f..8f) { Prefs.rows = it.toInt() }
+        RowSlider(tr("Screen side margin", "هامش الشاشة الجانبي"), Prefs.gridSideMargin, 14f..40f, { "${it.toInt()} dp" }) { Prefs.gridSideMargin = it }
+        RowSlider(tr("Top space below Island", "المسافة تحت الجزيرة"), Prefs.gridTopPadding, 6f..36f, { "${it.toInt()} dp" }) { Prefs.gridTopPadding = it }
+        RowSlider(tr("Vertical row gap", "المسافة الرأسية بين الصفوف"), Prefs.gridRowGap, 6f..28f, { "${it.toInt()} dp" }, last = true) { Prefs.gridRowGap = it }
     }
-    Section(tr("Widgets", "الأدوات")) {
+    Section(tr("Animations & Widgets", "الحركة والأدوات")) {
+        RowSwitch(tr("iOS SpringBoard animations", "أنميشن iOS عند فتح التطبيقات"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
+        RowSlider(tr("Animation speed", "سرعة الأنميشن"), Prefs.animSpeed, 0.7f..1.5f, { "%.2f×".format(it) }) { Prefs.animSpeed = it }
         RowSwitch(tr("Calendar & clock widget", "أداة التقويم والساعة"), Prefs.clockWidget) { Prefs.clockWidget = it }
         RowSwitch(tr("Battery widget", "أداة البطارية"), Prefs.batteryWidget, last = true) { Prefs.batteryWidget = it }
     }
@@ -321,27 +409,55 @@ private fun IconsPage() {
 private fun DockPage() {
     Section(tr("Dock", "الشريط")) {
         RowSwitch(tr("Show Dock", "إظهار الشريط"), Prefs.dockEnabled) { Prefs.dockEnabled = it }
-        RowSlider(tr("Apps in Dock", "عدد تطبيقات الشريط"), Prefs.dockCount.toFloat(), 3f..5f, last = true) {
+        RowSlider(tr("Apps in Dock", "عدد تطبيقات الشريط"), Prefs.dockCount.toFloat(), 3f..5f) {
             Prefs.dockCount = it.toInt()
             if (Prefs.dockApps.size > Prefs.dockCount) {
                 Prefs.homeApps = Prefs.homeApps + Prefs.dockApps.drop(Prefs.dockCount)
                 Prefs.dockApps = Prefs.dockApps.take(Prefs.dockCount)
             }
         }
+        RowSlider(tr("Bottom margin", "المسافة من أسفل الشاشة"), Prefs.dockBottomMargin, 4f..32f, { "${it.toInt()} dp" }, last = true) {
+            Prefs.dockBottomMargin = it
+        }
     }
     Section(tr("Pages", "الصفحات"), tr("Swipe down on the Home Screen to open Spotlight search.", "اسحب لتحت في الشاشة الرئيسية لفتح بحث Spotlight.")) {
-        RowSwitch(tr("Search button (instead of dots)", "زر البحث (بدل النقاط)"), Prefs.searchPill) { Prefs.searchPill = it }
+        RowSwitch(tr("Compact Search pill (instead of dots)", "كبسولة البحث (بدل النقاط)"), Prefs.searchPill) { Prefs.searchPill = it }
         RowSwitch(tr("App Library (last page)", "مكتبة التطبيقات (آخر صفحة)"), Prefs.appLibrary, last = true) { Prefs.appLibrary = it }
     }
 }
 
 @Composable
-private fun StatusPage() {
+private fun StatusPage(onPickGames: () -> Unit) {
+    val ctx = LocalContext.current
+    val gameCount = remember(Apps.all.size, Prefs.gamePackages) {
+        Apps.all.count { SystemState.isGamePackage(ctx, it.pkg) }
+    }
     WallpaperStrip(64) { StatusBar(if (SystemState.wallpaperDarkTop) Color.White else Color.Black, height = 52f) }
-    Section(tr("Status bar", "شريط الحالة")) {
+    Section(
+        tr("Status bar", "شريط الحالة"),
+        tr(
+            "Transparent mode draws crisp iOS icons with zero background everywhere in the system and apps, and automatically hides when you launch a game or fullscreen video.",
+            "الوضع الشفاف يعرض أيقونات iOS بدون أي خلفية في النظام وكل التطبيقات، ويختفي تلقائيًا أول ما تفتح أي لعبة أو فيديو بملء الشاشة."
+        )
+    ) {
         RowSwitch(tr("iOS status bar on Home", "شريط iOS في الرئيسية"), Prefs.sbEnabled) { Prefs.sbEnabled = it }
-        RowSwitch(tr("Also above all apps", "فوق كل التطبيقات أيضًا"), Prefs.sbOverlayApps) { Prefs.sbOverlayApps = it }
-        RowSeg(tr("Background above apps", "الخلفية فوق التطبيقات"), listOf(tr("None", "بدون"), tr("Black", "أسود"), tr("Glass", "زجاج")), Prefs.sbOverlayBg, last = true) { Prefs.sbOverlayBg = it }
+        RowSwitch(tr("Show everywhere in system & apps", "إظهاره في النظام وكل التطبيقات"), Prefs.sbOverlayApps) { Prefs.sbOverlayApps = it }
+        RowSeg(
+            tr("Background above apps", "الخلفية فوق التطبيقات"),
+            listOf(tr("Transparent", "شفاف تماماً"), tr("Black", "أسود"), tr("Glass", "زجاج")),
+            Prefs.sbOverlayBg
+        ) { Prefs.sbOverlayBg = it }
+        RowSeg(
+            tr("Icon colour", "لون الأيقونات"),
+            listOf(tr("Auto", "تلقائي"), tr("White", "أبيض"), tr("Dark", "داكن")),
+            Prefs.sbColorMode,
+            last = true
+        ) { Prefs.sbColorMode = it }
+    }
+    Section(tr("Games & Fullscreen", "الألعاب وملء الشاشة")) {
+        RowSwitch(tr("Auto-hide in Games", "إخفاء تلقائي عند تشغيل لعبة"), Prefs.sbHideInGames) { Prefs.sbHideInGames = it }
+        RowSwitch(tr("Auto-hide in Fullscreen", "إخفاء في وضع ملء الشاشة"), Prefs.sbHideFullscreen) { Prefs.sbHideFullscreen = it }
+        RowNav(tr("Detected Game apps", "تحديد تطبيقات الألعاب"), Color(0xFF5E5CE6), "$gameCount", last = true, onClick = onPickGames)
     }
     Section(tr("Icons", "الأيقونات")) {
         RowSwitch(tr("Cellular signal", "إشارة الشبكة"), Prefs.sbCell) { Prefs.sbCell = it }
@@ -359,12 +475,52 @@ private fun StatusPage() {
 }
 
 @Composable
+private fun GamesPickerPage() {
+    val ctx = LocalContext.current
+    val apps = remember(Apps.all.size) { Apps.all.distinctBy { it.pkg } }
+    Section(
+        footer = tr(
+            "Games are detected automatically. Toggle any app here to force-hide or keep the status bar when that app is open.",
+            "يتم التعرف على الألعاب تلقائيًا. يمكنك تفعيل أو إيقاف أي تطبيق هنا لإخفاء شريط الحالة عند فتحه."
+        )
+    ) {
+        apps.forEachIndexed { i, a ->
+            val isGame = SystemState.isGamePackage(ctx, a.pkg)
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconImage(a, 36.dp)
+                Spacer(Modifier.width(12.dp))
+                Txt(a.label, 15.5f, modifier = Modifier.weight(1f), maxLines = 1)
+                IosSwitch(isGame) { checked ->
+                    val clean = Prefs.gamePackages.filterNot { it == a.pkg || it == "!${a.pkg}" }
+                    Prefs.gamePackages = clean + if (checked) a.pkg else "!${a.pkg}"
+                    SystemState.invalidateGameCache()
+                }
+            }
+            if (i < apps.lastIndex) Divider()
+        }
+    }
+}
+
+@Composable
 private fun IslandPage() {
-    WallpaperStrip(90) { Box(Modifier.fillMaxSize().padding(top = 14.dp), contentAlignment = Alignment.TopCenter) { DynamicIsland() } }
-    Section(footer = tr("Tap the island to expand it, long-press to open these settings.", "اضغط على الجزيرة لتكبيرها، واضغط مطولًا لفتح الإعدادات.")) {
+    WallpaperStrip(96) {
+        Box(Modifier.fillMaxSize().padding(top = 14.dp), contentAlignment = Alignment.TopCenter) {
+            DynamicIsland()
+        }
+    }
+    Section(
+        footer = tr(
+            "Tap or swipe down on the island to open quick controls (Flashlight, Silent, Live Timer, Music). Automatically stays locked onto the physical camera hole in both Portrait and Landscape.",
+            "اضغط على الجزيرة أو اسحبها لأسفل لفتح التحكم السريع (الكشاف، الصامت، المؤقت الحي، والموسيقى). تظل مثبتة على موقع الكاميرا الفعلي في الوضعين الرأسي والأفقي."
+        )
+    ) {
         RowSwitch(tr("Dynamic Island", "الجزيرة الديناميكية"), Prefs.islandEnabled) { Prefs.islandEnabled = it }
         RowSwitch(tr("Show when idle", "إظهارها في وضع الخمول"), Prefs.islandIdle) { Prefs.islandIdle = it }
-        RowSwitch(tr("Centre on camera automatically", "توسيطها على الكاميرا تلقائيًا"), Prefs.islandAutoCutout, last = true) { Prefs.islandAutoCutout = it }
+        RowSwitch(tr("Lock onto camera (Portrait & Landscape)", "تثبيت على الكاميرا (رأسي وأفقي)"), Prefs.islandAutoCutout) { Prefs.islandAutoCutout = it }
+        RowSwitch(tr("Hide in Games", "إخفاء في الألعاب"), Prefs.islandHideInGames, last = true) { Prefs.islandHideInGames = it }
     }
     Section(tr("Size & position", "الحجم والمكان")) {
         RowSlider(tr("Width", "العرض"), Prefs.islandWidth, 60f..200f, { "${it.toInt()} dp" }) { Prefs.islandWidth = it }
@@ -372,14 +528,20 @@ private fun IslandPage() {
         RowSlider(tr("Horizontal offset", "إزاحة أفقية"), Prefs.islandX, -60f..60f, { "${it.toInt()} dp" }) { Prefs.islandX = it }
         RowSlider(tr("Vertical offset", "إزاحة رأسية"), Prefs.islandY, -20f..40f, { "${it.toInt()} dp" }, last = true) { Prefs.islandY = it }
     }
-    Section(tr("Activities", "الأنشطة")) {
-        RowSwitch(tr("Now playing", "الموسيقى الحالية"), Prefs.islandMedia) { Prefs.islandMedia = it }
+    Section(tr("Live Activities", "الأنشطة التفاعلية")) {
+        RowSwitch(tr("Now playing & seek bar", "مشغّل الموسيقى وشريط التقديم"), Prefs.islandMedia) { Prefs.islandMedia = it }
         RowSwitch(tr("Charging", "الشحن"), Prefs.islandCharging) { Prefs.islandCharging = it }
+        RowSwitch(tr("Silent / Ring / Focus switch", "تنبيه الصامت والرنين والتركيز"), Prefs.islandRinger) { Prefs.islandRinger = it }
+        RowSwitch(tr("Headphones connected", "توصيل السماعات"), Prefs.islandHeadset) { Prefs.islandHeadset = it }
         RowSwitch(tr("Notifications", "الإشعارات"), Prefs.islandNotifs) { Prefs.islandNotifs = it }
         RowSlider(tr("Notification duration", "مدة الإشعار"), Prefs.islandDuration, 2f..10f, { "${it.toInt()} s" }, last = true) { Prefs.islandDuration = it }
-        Row(Modifier.fillMaxWidth().height(50.dp).pressable {
-            SystemState.flash = com.glass.launcher.core.Flash(com.glass.launcher.core.Flash.NOTIF, "", "Glass Launcher", tr("This is how notifications look ✨", "هكذا تظهر الإشعارات ✨"), null)
-        }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Divider()
+        Row(
+            Modifier.fillMaxWidth().height(50.dp).pressable {
+                SystemState.flash = Flash(Flash.NOTIF, "", "Glass Launcher", tr("Interactive Dynamic Island is ready ✨", "الجزيرة الديناميكية التفاعلية جاهزة ✨"), null)
+            }.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Txt(tr("Test notification", "تجربة إشعار"), 16f, Accent)
         }
     }
@@ -388,7 +550,7 @@ private fun IslandPage() {
 @Composable
 private fun NavPage() {
     WallpaperStrip(70) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) { NavBar({}, !SystemState.wallpaperDarkTop) } }
-    Section(footer = tr("Swipe up: Home · Swipe up and pause: Recents · Swipe sideways: Back.", "اسحب لأعلى: الرئيسية · اسحب وتوقف: التطبيقات الأخيرة · اسحب جانبيًا: رجوع.")) {
+    Section(footer = tr("Swipe up: Home · Swipe up and hold: Recents · Swipe sideways: Back.", "اسحب لأعلى: الرئيسية · اسحب واثبت لحظة: التطبيقات الأخيرة · اسحب جانبيًا: رجوع.")) {
         RowSwitch(tr("Navigation bar", "شريط التنقل"), Prefs.navEnabled) { Prefs.navEnabled = it }
         RowSeg(tr("Style", "النمط"), listOf(tr("Pill", "شريط"), tr("Glass pill", "شريط زجاجي"), tr("Buttons", "أزرار")), Prefs.navStyle) { Prefs.navStyle = it }
         RowSeg(tr("Colour", "اللون"), listOf(tr("Auto", "تلقائي"), tr("Light", "فاتح"), tr("Dark", "داكن")), Prefs.navColor, last = true) { Prefs.navColor = it }

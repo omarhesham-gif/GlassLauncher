@@ -146,23 +146,27 @@ fun Glass(
                 drawOutline(
                     outline,
                     Brush.linearGradient(
-                        0f to Color.White.copy(alpha = 0.75f * hl),
-                        0.3f to Color.White.copy(alpha = 0.08f * hl),
-                        0.7f to Color.White.copy(alpha = 0.04f * hl),
-                        1f to Color.White.copy(alpha = 0.45f * hl),
+                        0f to Color.White.copy(alpha = 0.52f * hl),
+                        0.32f to Color.White.copy(alpha = 0.10f * hl),
+                        0.72f to Color.White.copy(alpha = 0.05f * hl),
+                        1f to Color.White.copy(alpha = 0.32f * hl),
                         start = Offset.Zero, end = Offset(size.width, size.height)
                     ),
-                    style = Stroke(width = 1.2.dp.toPx())
+                    style = Stroke(width = 0.9.dp.toPx())
                 )
             },
         content = content
     )
 }
 
-/** Liquid "squish" on press – the element scales with a springy feel like iOS 26. */
+/** Liquid "squish" on press – the element scales with a springy feel like iOS. */
 fun Modifier.pressable(onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier = composed {
     var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, spring(0.55f, 500f), label = "press")
+    val scale by animateFloatAsState(
+        if (pressed) 0.91f else 1f,
+        spring(dampingRatio = 0.62f, stiffness = 520f),
+        label = "press"
+    )
     val view = LocalView.current
     val tap by rememberUpdatedState(onClick)
     val long by rememberUpdatedState(onLongClick)

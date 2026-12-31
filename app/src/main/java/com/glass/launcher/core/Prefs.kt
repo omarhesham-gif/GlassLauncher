@@ -18,8 +18,27 @@ fun tr(en: String, ar: String): String =
  */
 object Prefs {
     private lateinit var sp: SharedPreferences
+
     fun init(c: Context) {
-        if (!::sp.isInitialized) sp = c.getSharedPreferences("glass", Context.MODE_PRIVATE)
+        if (!::sp.isInitialized) {
+            sp = c.getSharedPreferences("glass", Context.MODE_PRIVATE)
+            if (!sp.getBoolean("migratedV2", false)) {
+                sp.edit()
+                    .putBoolean("sbOverlayApps", true)
+                    .putInt("sbOverlayBg", 0)
+                    .putBoolean("sbHideGames", true)
+                    .putBoolean("sbHideFull", true)
+                    .putInt("columns", 4)
+                    .putBoolean("showLabels", true)
+                    .putFloat("iconSize", 60f)
+                    .putFloat("gridSideMargin", 26f)
+                    .putFloat("gridTopPad", 18f)
+                    .putFloat("gridRowGap", 14f)
+                    .putFloat("dockBottom", 12f)
+                    .putBoolean("migratedV2", true)
+                    .apply()
+            }
+        }
     }
 
     private abstract class P<T>(val key: String, val def: T) : ReadWriteProperty<Any?, T> {
@@ -50,20 +69,22 @@ object Prefs {
         override fun write(v: List<String>) = sp.edit().putString(key, v.joinToString("|")).apply()
     }
 
-    // ---------- Appearance ----------
+    // ---------- Appearance & Animations ----------
     var themeMode by int("themeMode", 0)          // 0 auto, 1 light, 2 dark
     var accent by int("accent", 0xFF0A84FF.toInt())
     var wallpaper by int("wallpaper", 0)          // index of built-in, -1 = custom photo
     var wallpaperDim by float("wallpaperDim", 0.08f)
     var haptics by bool("haptics", true)
+    var iosAnimations by bool("iosAnim", true)
+    var animSpeed by float("animSpeed", 1f)
 
     // ---------- Liquid Glass ----------
     var glassBlur by float("glassBlur", 26f)      // blur radius
     var glassTint by float("glassTint", 0.16f)    // tint opacity
-    var glassHighlight by float("glassHighlight", 0.7f) // specular edge
+    var glassHighlight by float("glassHighlight", 0.65f) // specular edge
     var glassSaturation by float("glassSat", 1.35f)
 
-    // ---------- Icons & grid ----------
+    // ---------- Icons & iOS Grid ----------
     var iconSize by float("iconSize", 60f)
     var iconShape by int("iconShape", 0)          // 0 squircle, 1 circle, 2 rounded, 3 teardrop, 4 square
     var iconStyle by int("iconStyle", 0)          // 0 default, 1 dark, 2 tinted, 3 clear glass
@@ -71,6 +92,10 @@ object Prefs {
     var labelSize by float("labelSize", 11.5f)
     var columns by int("columns", 4)
     var rows by int("rows", 6)
+    var gridSideMargin by float("gridSideMargin", 26f) // outer screen horizontal padding (iPhone exact)
+    var gridTopPadding by float("gridTopPad", 18f)     // clearance below status bar / Dynamic Island
+    var gridRowGap by float("gridRowGap", 14f)         // vertical gap between rows
+    var dockBottomMargin by float("dockBottom", 12f)   // bottom margin under Dock
 
     // ---------- Home ----------
     var clockWidget by bool("clockWidget", true)
@@ -89,29 +114,36 @@ object Prefs {
 
     // ---------- Status bar ----------
     var sbEnabled by bool("sbEnabled", true)
-    var sbOverlayApps by bool("sbOverlayApps", false)
-    var sbOverlayBg by int("sbOverlayBg", 1)      // 0 transparent, 1 black, 2 glass
+    var sbOverlayApps by bool("sbOverlayApps", true)  // system-wide transparent by default
+    var sbOverlayBg by int("sbOverlayBg", 0)          // 0 transparent, 1 black, 2 glass
+    var sbColorMode by int("sbColorMode", 0)          // 0 auto contrast, 1 white, 2 black
+    var sbHideInGames by bool("sbHideGames", true)    // auto-hide when launching a game
+    var sbHideFullscreen by bool("sbHideFull", true)  // auto-hide in fullscreen immersive apps/games
+    var gamePackages by list("gamePkgs")              // "pkg" = force game, "!pkg" = exclude
     var sbCell by bool("sbCell", true)
     var sbWifi by bool("sbWifi", true)
     var sbBattery by bool("sbBattery", true)
-    var sbPercent by int("sbPercent", 1)          // 0 hidden, 1 inside icon, 2 beside icon
+    var sbPercent by int("sbPercent", 1)              // 0 hidden, 1 inside icon, 2 beside icon
     var sbBoldTime by bool("sbBoldTime", true)
     var sb24h by bool("sb24h", false)
     var sbSilent by bool("sbSilent", true)
     var sbScale by float("sbScale", 1f)
-    var sbSidePadding by float("sbSidePad", 30f)
+    var sbSidePadding by float("sbSidePad", 26f)
 
     // ---------- Dynamic Island ----------
     var islandEnabled by bool("islandEnabled", true)
     var islandIdle by bool("islandIdle", true)
     var islandAutoCutout by bool("islandAuto", true)
-    var islandWidth by float("islandWidth", 118f)
+    var islandHideInGames by bool("islandHideGames", false)
+    var islandWidth by float("islandWidth", 120f)
     var islandHeight by float("islandHeight", 35f)
     var islandX by float("islandX", 0f)
     var islandY by float("islandY", 0f)
     var islandCharging by bool("islandCharging", true)
     var islandMedia by bool("islandMedia", true)
     var islandNotifs by bool("islandNotifs", true)
+    var islandRinger by bool("islandRinger", true)
+    var islandHeadset by bool("islandHeadset", true)
     var islandDuration by float("islandDuration", 4f)
 
     // ---------- Navigation bar ----------
@@ -122,10 +154,22 @@ object Prefs {
     var navOpacity by float("navOpacity", 0.9f)
     var navColor by int("navColor", 0)            // 0 auto, 1 light, 2 dark
     var navZone by float("navZone", 22f)
-    var navBottom by float("navBottom", 8f)
+    var navBottom by float("navBottom", 6f)
     var navSideSwipe by int("navSideSwipe", 0)    // 0 back, 1 previous app, 2 none
     var navDoubleTap by int("navDoubleTap", 1)    // 0 none, 1 lock, 2 notifications, 3 quick settings
     var navLongPress by int("navLongPress", 3)    // 0 none, 1 recents, 2 notifications, 3 power menu
+
+    fun applyIphoneSpacingPreset() {
+        columns = 4
+        rows = 6
+        iconSize = 60f
+        gridSideMargin = 26f
+        gridTopPadding = 18f
+        gridRowGap = 14f
+        dockBottomMargin = 12f
+        showLabels = true
+        labelSize = 11.5f
+    }
 
     // helpers
     fun launchCount(key: String): Int =
