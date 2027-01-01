@@ -2,6 +2,7 @@ package com.glass.launcher.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -33,11 +36,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.glass.launcher.core.Prefs
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.sign
 
 object NavAction {
     const val HOME = 1; const val BACK = 2; const val RECENTS = 3; const val PREV_APP = 4
@@ -48,10 +54,15 @@ object NavAction {
     fun side(i: Int = Prefs.navSideSwipe) = when (i) { 0 -> BACK; 1 -> PREV_APP; else -> 0 }
 }
 
+private fun rubberBand(delta: Float, limit: Float): Float =
+    if (limit <= 0f) 0f else limit * ln(1f + abs(delta) / limit) * sign(delta)
+
 /**
- * Smart iOS home indicator:
- * - Automatically cross-fades to dark ink when over a light background and white when over a dark background.
- * - Swipe up → Home · Swipe up & hold (~185ms) → live Recents trigger · Swipe sideways → Back / Last app.
+ * Smart velocity-aware iOS home indicator:
+ * - Automatically cross-fades to dark ink over light backgrounds and white over dark backgrounds.
+ * - Quick flick up OR drag up → Home
+ * - Drag up & hold (~175ms) → live Recents trigger while holding with haptic pop
+ * - Quick flick sideways OR drag sideways → Back / Previous app
  */
 @Composable
 fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
@@ -59,6 +70,7 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     val scope = rememberCoroutineScope()
     val lift = remember { Animatable(0f) }
     val side = remember { Animatable(0f) }
+    var touching by remember { mutableStateOf(false) }
     val lastTap = remember { longArrayOf(0L) }
 
     val useDarkGlyph = when (Prefs.navColor) {
@@ -68,7 +80,9 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     }
     val targetBase = if (useDarkGlyph) InkDark else Color.White
     val animBase by animateColorAsState(targetBase, tween(260), label = "navSmartCol")
-    val color = animBase.copy(alpha = Prefs.navOpacity)
+    val touchBoost by animateFloatAsState(if (touching) 1.05f else 1f, spring(0.65f, 520f), label = "navTouch")
+    val effAlpha = (Prefs.navOpacity + if (touching) 0.12f else 0f).coerceIn(0.15f, 1f)
+    val color = animBase.copy(alpha = effAlpha)
     val rimColor by animateColorAsState(
         if (useDarkGlyph) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.18f),
         tween(260),
@@ -83,46 +97,66 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     Box(
         Modifier.fillMaxWidth().height(Prefs.navZone.dp + Prefs.navBottom.dp)
             .pointerInput(Unit) {
-                val th = 42.dp.toPx()
+                val distTh = 38.dp.toPx()
+                val flickDistMin = 16.dp.toPx()
+                val flickVelTh = 640.dp.toPx() // px/sec
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    touching = true
+                    val vt = VelocityTracker()
+                    vt.addPosition(down.uptimeMillis, down.position)
                     var tx = 0f; var ty = 0f
                     var moved = false
                     var actionFired = false
-                    while (true) {
-                        val timeout = if (!moved) 460L else 185L
-                        val ev = withTimeoutOrNull(timeout) { awaitPointerEvent() }
-                        if (ev == null) {
-                            if (!actionFired) {
-                                if (!moved) {
-                                    actionFired = true
-                                    NavAction.longPress().takeIf { it != 0 }?.let { haptic(view, true); onAction(it) }
-                                } else if (-ty > th * 1.15f && abs(tx) < -ty) {
-                                    actionFired = true
-                                    haptic(view, true)
-                                    onAction(NavAction.RECENTS)
+                    try {
+                        while (true) {
+                            val timeout = if (!moved) 450L else 175L
+                            val ev = withTimeoutOrNull(timeout) { awaitPointerEvent() }
+                            if (ev == null) {
+                                if (!actionFired) {
+                                    if (!moved) {
+                                        actionFired = true
+                                        NavAction.longPress().takeIf { it != 0 }?.let { haptic(view, true); onAction(it) }
+                                    } else if (-ty > distTh * 0.95f && abs(tx) < -ty) {
+                                        actionFired = true
+                                        haptic(view, true)
+                                        onAction(NavAction.RECENTS)
+                                    }
                                 }
+                                continue
                             }
-                            continue
+                            val c = ev.changes.firstOrNull() ?: break
+                            vt.addPosition(c.uptimeMillis, c.position)
+                            if (!c.pressed) break
+                            val d = c.positionChange()
+                            c.consume()
+                            tx += d.x; ty += d.y
+                            if (abs(tx) + abs(ty) > viewConfiguration.touchSlop) moved = true
+                            scope.launch { lift.snapTo((-ty).coerceAtLeast(0f)) }
+                            scope.launch { side.snapTo(tx) }
                         }
-                        val c = ev.changes.firstOrNull() ?: break
-                        if (!c.pressed) break
-                        val d = c.positionChange(); c.consume()
-                        tx += d.x; ty += d.y
-                        if (abs(tx) + abs(ty) > viewConfiguration.touchSlop) moved = true
-                        scope.launch { lift.snapTo((-ty).coerceAtLeast(0f)) }
-                        scope.launch { side.snapTo(tx) }
+                    } finally {
+                        touching = false
                     }
-                    scope.launch { lift.animateTo(0f, spring(0.58f, 480f)) }
-                    scope.launch { side.animateTo(0f, spring(0.58f, 480f)) }
+                    val vel = vt.calculateVelocity()
+                    scope.launch { lift.animateTo(0f, spring(0.72f, 520f)) }
+                    scope.launch { side.animateTo(0f, spring(0.72f, 520f)) }
+
                     val up = -ty
+                    val upVel = -vel.y
+                    val sideVel = abs(vel.x)
+                    val fastUp = up > flickDistMin && upVel > flickVelTh && up >= abs(tx) * 0.7f
+                    val fastSide = abs(tx) > flickDistMin && sideVel > flickVelTh && abs(tx) > up
+
                     when {
                         actionFired -> Unit
-                        up > th && up >= abs(tx) * 0.8f -> {
+                        fastUp || (up > distTh && up >= abs(tx) * 0.75f) -> {
                             haptic(view)
                             onAction(NavAction.HOME)
                         }
-                        abs(tx) > th -> NavAction.side().takeIf { it != 0 }?.let { haptic(view); onAction(it) }
+                        fastSide || abs(tx) > distTh -> {
+                            NavAction.side().takeIf { it != 0 }?.let { haptic(view); onAction(it) }
+                        }
                         !moved -> {
                             if (down.uptimeMillis - lastTap[0] < 320) {
                                 lastTap[0] = 0
@@ -140,10 +174,10 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
         Box(
             Modifier.padding(bottom = Prefs.navBottom.dp)
                 .graphicsLayer {
-                    translationY = -lift.value * 0.24f
-                    translationX = side.value * 0.32f
-                    val sx = 1f + (abs(side.value) / 900f).coerceAtMost(0.18f) + (lift.value / 1100f).coerceAtMost(0.16f)
-                    val sy = 1f + (lift.value / 700f).coerceAtMost(0.32f)
+                    translationY = -rubberBand(lift.value, 26.dp.toPx())
+                    translationX = rubberBand(side.value, 36.dp.toPx())
+                    val sx = touchBoost + (abs(side.value) / 1100f).coerceAtMost(0.14f)
+                    val sy = touchBoost + (lift.value / 850f).coerceAtMost(0.24f)
                     scaleX = sx; scaleY = sy
                 }
                 .width(Prefs.navWidth.dp).height(thick)

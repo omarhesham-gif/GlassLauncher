@@ -228,7 +228,7 @@ private fun StatusToken(token: String, now: Long, color: Color, textShadow: Shad
         "wifi" -> {
             if (SystemState.wifiOn) WifiIcon(SystemState.wifiLevel, color)
             else if (SystemState.mobileData && !SystemState.airplane) {
-                BasicText("5G", maxLines = 1, style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, shadow = textShadow))
+                BasicText(SystemState.mobileType, maxLines = 1, style = TextStyle(color = color, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, shadow = textShadow))
             }
         }
         "battery" -> Row(verticalAlignment = Alignment.CenterVertically) {

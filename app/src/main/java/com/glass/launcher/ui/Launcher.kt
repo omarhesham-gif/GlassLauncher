@@ -89,6 +89,14 @@ private fun pullNotifications(ctx: android.content.Context) {
     }
 }
 
+private fun pullQuickSettings(ctx: android.content.Context) {
+    GlassOverlayService.instance?.let { it.action(NavAction.QUICK); return }
+    runCatching {
+        val sb = ctx.getSystemService("statusbar")
+        Class.forName("android.app.StatusBarManager").getMethod("expandSettingsPanel").invoke(sb)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolean>) {
@@ -240,8 +248,26 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
                     transformOrigin = origin
                 }
         ) {
-            if (Prefs.sbEnabled) StatusBar(fg, height = sbHeight.value, subtleShadow = true)
-            else Spacer(Modifier.height(sbHeight))
+            Box(
+                Modifier.fillMaxWidth().height(sbHeight)
+                    .pointerInput(Unit) {
+                        var startX = 0f; var dy = 0f; var fired = false
+                        detectVerticalDragGestures(
+                            onDragStart = { startX = it.x; dy = 0f; fired = false },
+                            onVerticalDrag = { _, d ->
+                                dy += d
+                                if (!fired && dy > 28.dp.toPx()) {
+                                    fired = true
+                                    haptic(view)
+                                    if (startX > size.width * 0.64f) pullQuickSettings(ctx)
+                                    else pullNotifications(ctx)
+                                }
+                            }
+                        )
+                    }
+            ) {
+                if (Prefs.sbEnabled) StatusBar(fg, height = sbHeight.value, subtleShadow = true)
+            }
 
             HorizontalPager(
                 state = pager,

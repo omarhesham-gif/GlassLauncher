@@ -256,7 +256,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.1 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.2 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }

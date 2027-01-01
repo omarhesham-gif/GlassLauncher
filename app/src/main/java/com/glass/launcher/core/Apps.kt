@@ -39,6 +39,8 @@ object Apps {
     val all = mutableStateListOf<AppItem>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var la: LauncherApps
+    private var reloadJob: kotlinx.coroutines.Job? = null
+    private val iconCache = java.util.concurrent.ConcurrentHashMap<String, Triple<Long, ImageBitmap, ImageBitmap?>>()
     private const val ICON_PX = 192
 
     fun byKey(key: String) = all.firstOrNull { it.key == key }
@@ -47,7 +49,7 @@ object Apps {
         val c = ctx.applicationContext
         if (::la.isInitialized) return
         la = c.getSystemService(LauncherApps::class.java)
-        reload(c)
+        reload(c, immediate = true)
         la.registerCallback(object : LauncherApps.Callback() {
             override fun onPackageRemoved(p: String, u: UserHandle) = reload(c)
             override fun onPackageAdded(p: String, u: UserHandle) = reload(c)
@@ -57,26 +59,43 @@ object Apps {
         })
     }
 
-    fun reload(c: Context) {
-        scope.launch {
+    fun reload(c: Context, immediate: Boolean = false) {
+        if (!::la.isInitialized) return
+        reloadJob?.cancel()
+        reloadJob = scope.launch {
+            if (!immediate) kotlinx.coroutines.delay(140L)
             val list = withContext(Dispatchers.Default) {
-                la.profiles.flatMap { u -> la.getActivityList(null, u) }
-                    .filter { it.componentName.packageName != c.packageName }
-                    .map { toItem(c, it) }
-                    .sortedBy { it.label.lowercase() }
+                val raw = runCatching {
+                    la.profiles.flatMap { u -> la.getActivityList(null, u) }
+                        .filter { it.componentName.packageName != c.packageName }
+                }.getOrDefault(emptyList())
+                val activeKeys = HashSet<String>(raw.size)
+                val mapped = raw.map { info ->
+                    val k = info.componentName.flattenToShortString()
+                    activeKeys.add(k)
+                    toItem(c, info, k)
+                }.sortedBy { it.label.lowercase() }
+                iconCache.keys.retainAll(activeKeys)
+                mapped
             }
-            all.clear(); all.addAll(list)
+            all.clear()
+            all.addAll(list)
             syncLayout(c)
         }
     }
 
-    private fun toItem(c: Context, i: LauncherActivityInfo): AppItem {
-        val d = runCatching { i.getIcon(0) }.getOrNull()
-            ?: c.packageManager.defaultActivityIcon
-        val (fg, bg) = renderIcon(d)
+    private fun toItem(c: Context, i: LauncherActivityInfo, key: String): AppItem {
         val pkgInfo = runCatching { c.packageManager.getPackageInfo(i.componentName.packageName, 0) }.getOrNull()
+        val updatedAt = pkgInfo?.lastUpdateTime ?: 0L
+        val cached = iconCache[key]
+        val (fg, bg) = if (cached != null && cached.first == updatedAt) {
+            cached.second to cached.third
+        } else {
+            val d = runCatching { i.getIcon(0) }.getOrNull() ?: c.packageManager.defaultActivityIcon
+            renderIcon(d).also { (f, b) -> iconCache[key] = Triple(updatedAt, f, b) }
+        }
         return AppItem(
-            key = i.componentName.flattenToShortString(),
+            key = key,
             pkg = i.componentName.packageName,
             label = i.label.toString(),
             fg = fg, bg = bg,

@@ -116,25 +116,44 @@ fun Glass(
     elevation: Float = 10f,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
-    var pos by remember { mutableStateOf(Offset.Zero) }
+    // State is ONLY read inside drawBehind -> skips Composition & Layout phases completely on scroll/pager!
+    val posState = remember { mutableStateOf(Offset.Zero) }
     val blurred = Wallpaper.blurred
+    val view = LocalView.current
     val cfg = LocalConfiguration.current
     val density = LocalDensity.current
-    val screenW = with(density) { cfg.screenWidthDp.dp.toPx() }
+    val fallbackW = with(density) { cfg.screenWidthDp.dp.toPx() }.coerceAtLeast(1f)
+    val fallbackH = with(density) { cfg.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
     val hl = Prefs.glassHighlight
     Box(
         modifier
             .shadow(elevation.dp, shape, clip = false, ambientColor = Color(0x33000000), spotColor = Color(0x44000000))
-            .onGloballyPositioned { pos = it.positionInRoot() }
+            .onGloballyPositioned { coords ->
+                val p = coords.positionInRoot()
+                val cur = posState.value
+                if (abs(p.x - cur.x) >= 2.5f || abs(p.y - cur.y) >= 2.5f) {
+                    posState.value = p
+                }
+            }
             .clip(shape)
             .drawBehind {
+                val pos = posState.value
                 if (blurred != null) {
-                    val k = blurred.width / screenW
-                    val sx = (pos.x * k).roundToInt().coerceIn(0, blurred.width - 1)
-                    val sy = (pos.y * k).roundToInt().coerceIn(0, blurred.height - 1)
-                    val sw = (size.width * k).roundToInt().coerceIn(1, blurred.width - sx)
-                    val sh = (size.height * k).roundToInt().coerceIn(1, blurred.height - sy)
-                    drawImage(blurred, IntOffset(sx, sy), IntSize(sw, sh), dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Low)
+                    val rw = view.rootView.width.takeIf { it > 0 }?.toFloat() ?: fallbackW
+                    val rh = view.rootView.height.takeIf { it > 0 }?.toFloat() ?: fallbackH
+                    val kx = blurred.width / rw
+                    val ky = blurred.height / rh
+                    val sx = (pos.x * kx).roundToInt().coerceIn(0, blurred.width - 1)
+                    val sy = (pos.y * ky).roundToInt().coerceIn(0, blurred.height - 1)
+                    val sw = (size.width * kx).roundToInt().coerceIn(1, blurred.width - sx)
+                    val sh = (size.height * ky).roundToInt().coerceIn(1, blurred.height - sy)
+                    drawImage(
+                        blurred,
+                        IntOffset(sx, sy),
+                        IntSize(sw, sh),
+                        dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                        filterQuality = FilterQuality.Low
+                    )
                 } else drawRect(if (dark) Color(0xFF1C1C1E) else Color(0xFFE5E5EA))
                 drawRect(if (dark) Color.Black.copy(alpha = tint + 0.06f) else Color.White.copy(alpha = tint + 0.1f))
                 // inner top glow (light refraction)

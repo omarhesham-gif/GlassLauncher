@@ -60,10 +60,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * System-wide layer:
- * - Dynamic Island locked to physical camera across Portrait & Landscape
- * - Smart transparent iOS Status Bar (auto dark-on-light / light-on-dark, hidden in games & fullscreen)
- * - Smart gesture Navigation Bar (auto dark-on-light / light-on-dark)
+ * Hardened system-wide overlay layer:
+ * - Zero-jitter Dynamic Island locked to physical camera across all 4 rotations (pass-through when hidden).
+ * - Smart transparent iOS Status Bar (auto dark/light, auto-hidden on Lock Screen, Notification Shade, Games & Fullscreen).
+ * - Smart centered Navigation Bar (leaves bottom-left/right app corners 100% unblocked, slims when keyboard is open).
  */
 class GlassOverlayService : AccessibilityService() {
     companion object {
@@ -85,7 +85,6 @@ class GlassOverlayService : AccessibilityService() {
     private var status: ComposeView? = null
     private var nav: ComposeView? = null
     private var islandLp: WindowManager.LayoutParams? = null
-    private var shrinkJob: Job? = null
 
     private var islandAnchor by mutableIntStateOf(IslandAnchor.TOP)
     private var lastTargetW: Dp = Dp.Unspecified
@@ -111,7 +110,7 @@ class GlassOverlayService : AccessibilityService() {
         SystemState.overlayRunning = true
         wm = getSystemService(WindowManager::class.java)
         dm = getSystemService(DisplayManager::class.java)?.also {
-            it.registerDisplayListener(displayListener, null)
+            runCatching { it.registerDisplayListener(displayListener, null) }
         }
         owner.start()
         syncRotationAndVisibility()
@@ -119,9 +118,9 @@ class GlassOverlayService : AccessibilityService() {
         scope.launch {
             snapshotFlow { Triple(Prefs.islandEnabled, Prefs.sbOverlayApps && Prefs.sbEnabled, Prefs.navEnabled) }
                 .collect { (i, s, n) ->
-                    if (s) showStatus() else remove(status).also { status = null }
-                    if (i) showIsland() else remove(island).also { island = null }
-                    if (n) showNav() else remove(nav).also { nav = null }
+                    if (s) showStatus() else safeRemove(status).also { status = null }
+                    if (i) showIsland() else safeRemove(island).also { island = null }
+                    if (n) showNav() else safeRemove(nav).also { nav = null }
                 }
         }
         scope.launch {
@@ -129,8 +128,32 @@ class GlassOverlayService : AccessibilityService() {
                 .collect { positionIsland() }
         }
         scope.launch {
-            snapshotFlow { Prefs.navZone + Prefs.navBottom + Prefs.navStyle }.collect {
-                nav?.let { v -> runCatching { wm.updateViewLayout(v, navParams()) } }
+            snapshotFlow {
+                listOf(
+                    Prefs.navWidth,
+                    Prefs.navZone,
+                    Prefs.navBottom,
+                    Prefs.navStyle.toFloat(),
+                    if (SystemState.imeOpen) 1f else 0f,
+                    if (SystemState.keyguardLocked) 1f else 0f
+                )
+            }.collect {
+                nav?.let { v -> safeUpdate(v, navParams()) }
+            }
+        }
+        scope.launch {
+            snapshotFlow {
+                val hidden = SystemState.keyguardLocked || SystemState.shadeOpen ||
+                    (Prefs.islandHideInGames && SystemState.isForegroundGame) ||
+                    (!Prefs.islandIdle && SystemState.media?.playing != true && SystemState.timerTotalSec <= 0 && !SystemState.torchOn && SystemState.flash == null)
+                hidden
+            }.collect { untouchable ->
+                val lp = islandLp ?: return@collect
+                val wantFlags = baseFlags(touchable = !untouchable)
+                if (lp.flags != wantFlags) {
+                    lp.flags = wantFlags
+                    island?.let { v -> safeUpdate(v, lp) }
+                }
             }
         }
     }
@@ -150,6 +173,7 @@ class GlassOverlayService : AccessibilityService() {
     private fun syncRotationAndVisibility() {
         val rot = currentRotation()
         SystemState.screenRotation = rot
+        SystemState.refreshKeyguard(this)
         islandAnchor = when (rot) {
             Surface.ROTATION_90 -> IslandAnchor.LEFT
             Surface.ROTATION_270 -> IslandAnchor.RIGHT
@@ -160,6 +184,9 @@ class GlassOverlayService : AccessibilityService() {
             val metrics = wm.currentWindowMetrics
             val insets = metrics.windowInsets
             SystemState.systemStatusBarVisible = insets.isVisible(WindowInsets.Type.statusBars())
+            val wasIme = SystemState.imeOpen
+            SystemState.imeOpen = insets.isVisible(WindowInsets.Type.ime())
+            if (wasIme != SystemState.imeOpen) scheduleLuminanceSample(220L)
             if (rot == Surface.ROTATION_0) {
                 val topCut = insets.displayCutout?.boundingRectTop?.takeIf { !it.isEmpty }
                 if (topCut != null && metrics.bounds.width() > 0) {
@@ -173,29 +200,73 @@ class GlassOverlayService : AccessibilityService() {
     private fun onRotationOrMetricsChanged() {
         syncRotationAndVisibility()
         positionIsland(apply = true)
-        status?.let { v -> runCatching { wm.updateViewLayout(v, statusParams()) } }
-        nav?.let { v -> runCatching { wm.updateViewLayout(v, navParams()) } }
+        status?.let { v -> safeUpdate(v, statusParams()) }
+        nav?.let { v -> safeUpdate(v, navParams()) }
+    }
+
+    private fun refreshWindowLayers() {
+        runCatching {
+            val winList = windows ?: return
+            if (winList.isEmpty()) return
+            val metrics = wm.currentWindowMetrics
+            val sw = metrics.bounds.width().coerceAtLeast(1)
+            val sh = metrics.bounds.height().coerceAtLeast(1)
+            val r = android.graphics.Rect()
+            var maxAppLayer = -1
+            var hasIme = false
+            for (w in winList) {
+                when (w.type) {
+                    android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                        if (w.layer > maxAppLayer) maxAppLayer = w.layer
+                    }
+                    android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> {
+                        w.getBoundsInScreen(r)
+                        if (r.height() > dp(60f)) hasIme = true
+                    }
+                }
+            }
+            var fullSystemAboveApp = false
+            for (w in winList) {
+                if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && w.layer > maxAppLayer) {
+                    w.getBoundsInScreen(r)
+                    if (r.width() >= (sw * 0.75f).toInt() && r.height() >= (sh * 0.70f).toInt()) {
+                        fullSystemAboveApp = true
+                        break
+                    }
+                }
+            }
+            SystemState.shadeOpen = fullSystemAboveApp
+            if (hasIme != SystemState.imeOpen) {
+                SystemState.imeOpen = hasIme
+                scheduleLuminanceSample(200L)
+            }
+        }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                syncRotationAndVisibility()
+                refreshWindowLayers()
+            }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 syncRotationAndVisibility()
+                refreshWindowLayers()
                 val p = e.packageName?.toString() ?: return
                 if (p == "com.android.systemui" || p.contains("inputmethod") || p.contains("keyboard") || p.contains("permissioncontroller")) {
-                    // Keyboard or shade opened/closed -> re-sample bottom/top colors
                     scheduleLuminanceSample(220L)
                     return
                 }
                 SystemState.updateForeground(this, p)
+                refreshWindowLayers()
                 if (p != packageName) {
                     scheduleLuminanceSample(140L, withSettleFollowUp = true)
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (SystemState.foregroundPkg != packageName) {
-                    scheduleLuminanceSample(200L)
+                if (SystemState.foregroundPkg != packageName && !SystemState.shadeOpen && !SystemState.keyguardLocked) {
+                    scheduleLuminanceSample(220L)
                 }
             }
         }
@@ -203,7 +274,7 @@ class GlassOverlayService : AccessibilityService() {
 
     // ------------------------------------------------------------------ Smart Luminance Sampler
     private fun needsSmartSampling(): Boolean {
-        if (SystemState.foregroundPkg == packageName) return false
+        if (SystemState.foregroundPkg == packageName || SystemState.keyguardLocked || SystemState.shadeOpen) return false
         val needSb = Prefs.sbEnabled && Prefs.sbOverlayApps && Prefs.sbColorMode == 0 && Prefs.sbOverlayBg == 0 &&
             !(Prefs.sbHideInGames && SystemState.isForegroundGame)
         val needNav = Prefs.navEnabled && Prefs.navColor == 0
@@ -216,16 +287,16 @@ class GlassOverlayService : AccessibilityService() {
         sampleJob = scope.launch {
             delay(delayMs)
             val now = SystemClock.uptimeMillis()
-            val waitMore = (460L - (now - lastSampleUptime)).coerceAtLeast(0L)
+            val waitMore = (480L - (now - lastSampleUptime)).coerceAtLeast(0L)
             if (waitMore > 0L) delay(waitMore)
             captureAndMeasureLuminance()
         }
         if (withSettleFollowUp) {
             settleSampleJob?.cancel()
             settleSampleJob = scope.launch {
-                delay(680L)
+                delay(700L)
                 val now = SystemClock.uptimeMillis()
-                val waitMore = (460L - (now - lastSampleUptime)).coerceAtLeast(0L)
+                val waitMore = (480L - (now - lastSampleUptime)).coerceAtLeast(0L)
                 if (waitMore > 0L) delay(waitMore)
                 captureAndMeasureLuminance()
             }
@@ -276,7 +347,6 @@ class GlassOverlayService : AccessibilityService() {
     private fun pixelLum(p: Int): Float =
         (0.2126f * (p shr 16 and 255) + 0.7152f * (p shr 8 and 255) + 0.0722f * (p and 255)) / 255f
 
-    /** Samples left & right status bar wings (skipping center Dynamic Island) and returns median luminance. */
     private fun measureTopMedian(b: Bitmap, sbH: Int, skipCenterIsland: Boolean): Float {
         val w = b.width
         val h = sbH.coerceIn(6, (b.height * 0.08f).toInt().coerceAtLeast(8))
@@ -304,7 +374,6 @@ class GlassOverlayService : AccessibilityService() {
         return vals[n / 2]
     }
 
-    /** Samples pixels directly above and to the sides of the bottom pill (0% overlap with our pill). */
     private fun measureBottomMedian(b: Bitmap, abovePillPx: Int, pillLevelPx: Int): Float {
         val w = b.width
         val h = b.height
@@ -334,7 +403,7 @@ class GlassOverlayService : AccessibilityService() {
         instance = null
         SystemState.overlayRunning = false
         runCatching { dm?.unregisterDisplayListener(displayListener) }
-        listOf(island, status, nav).forEach { remove(it) }
+        listOf(island, status, nav).forEach { safeRemove(it) }
         owner.stop()
         scope.cancel()
         runCatching { sampleExec.shutdownNow() }
@@ -344,35 +413,71 @@ class GlassOverlayService : AccessibilityService() {
     // ------------------------------------------------------------------ actions
     fun action(code: Int) {
         when (code) {
-            NavAction.HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
+            NavAction.HOME -> {
+                SystemState.shadeOpen = false
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
             NavAction.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
-            NavAction.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            NavAction.RECENTS -> {
+                SystemState.shadeOpen = false
+                performGlobalAction(GLOBAL_ACTION_RECENTS)
+            }
             NavAction.PREV_APP -> scope.launch {
+                SystemState.shadeOpen = false
                 performGlobalAction(GLOBAL_ACTION_RECENTS); delay(140); performGlobalAction(GLOBAL_ACTION_RECENTS)
             }
             NavAction.LOCK -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-            NavAction.NOTIFS -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-            NavAction.QUICK -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            NavAction.NOTIFS -> {
+                SystemState.shadeOpen = true
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            }
+            NavAction.QUICK -> {
+                SystemState.shadeOpen = true
+                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            }
             NavAction.POWER -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
         }
     }
 
-    // ------------------------------------------------------------------ windows
-    private fun base(w: Int, h: Int, touchable: Boolean) = WindowManager.LayoutParams(
-        w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+    // ------------------------------------------------------------------ safe WindowManager helpers
+    private fun baseFlags(touchable: Boolean): Int =
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+
+    private fun base(w: Int, h: Int, touchable: Boolean) = WindowManager.LayoutParams(
+        w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        baseFlags(touchable),
         PixelFormat.TRANSLUCENT
     ).apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+
+    private fun safeAdd(v: View?, lp: WindowManager.LayoutParams) {
+        if (v == null || v.isAttachedToWindow) return
+        runCatching { wm.addView(v, lp) }
+    }
+
+    private fun safeUpdate(v: View?, lp: WindowManager.LayoutParams) {
+        if (v == null || !v.isAttachedToWindow) return
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
+    private fun safeRemove(v: View?) {
+        if (v == null) return
+        runCatching { if (v.isAttachedToWindow) wm.removeView(v) }
+    }
 
     private fun compose(content: @androidx.compose.runtime.Composable () -> Unit) = ComposeView(this).apply {
         setViewTreeLifecycleOwner(owner)
         setViewTreeSavedStateRegistryOwner(owner)
         setOnApplyWindowInsetsListener { _, insets ->
             SystemState.systemStatusBarVisible = insets.isVisible(WindowInsets.Type.statusBars())
+            val nowIme = insets.isVisible(WindowInsets.Type.ime())
+            if (nowIme != SystemState.imeOpen) {
+                SystemState.imeOpen = nowIme
+                scheduleLuminanceSample(200L)
+            }
             insets
         }
         setContent(content)
@@ -392,8 +497,9 @@ class GlassOverlayService : AccessibilityService() {
             val inLauncher = SystemState.foregroundPkg == packageName
             val hideGame = Prefs.sbHideInGames && SystemState.isForegroundGame
             val hideFull = Prefs.sbHideFullscreen && !inLauncher && !SystemState.systemStatusBarVisible
-            val show = !inLauncher && !hideGame && !hideFull
-            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(200), label = "sba")
+            val hideSystemOverlay = SystemState.keyguardLocked || SystemState.shadeOpen
+            val show = !inLauncher && !hideGame && !hideFull && !hideSystemOverlay
+            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(180), label = "sba")
 
             if (alpha > 0.01f) {
                 val bg = when (Prefs.sbOverlayBg) {
@@ -421,15 +527,16 @@ class GlassOverlayService : AccessibilityService() {
                 }
             }
         }
-        wm.addView(status, statusParams())
-        island?.let { runCatching { wm.removeView(it); wm.addView(it, islandLp) } }
+        safeAdd(status, statusParams())
+        // Keep Dynamic Island above Status Bar
+        island?.let { v -> islandLp?.let { lp -> safeRemove(v); safeAdd(v, lp) } }
     }
 
     private fun showIsland() {
         if (island != null) return
         val side = islandAnchor == IslandAnchor.LEFT || islandAnchor == IslandAnchor.RIGHT
-        val initW = if (side) dp(Prefs.islandHeight) else dp(Prefs.islandWidth)
-        val initH = if (side) dp(Prefs.islandWidth) else dp(Prefs.islandHeight)
+        val initW = if (side) dp(Prefs.islandHeight + 12f) else dp(Prefs.islandWidth + 12f)
+        val initH = if (side) dp(Prefs.islandWidth + 12f) else dp(Prefs.islandHeight + 12f)
         val lp = base(initW, initH, true)
         islandLp = lp
         island = compose {
@@ -445,7 +552,7 @@ class GlassOverlayService : AccessibilityService() {
                     CompositionLocalProvider(LocalLayoutDirection provides naturalDir) {
                         DynamicIsland(
                             anchor = islandAnchor,
-                            onTarget = ::resizeIsland,
+                            onWindowBounds = ::syncIslandWindow,
                             onGlobalAction = ::action,
                             onOpenSettings = {
                                 startActivity(
@@ -460,7 +567,7 @@ class GlassOverlayService : AccessibilityService() {
             }
         }
         positionIsland(apply = false)
-        wm.addView(island, lp)
+        safeAdd(island, lp)
     }
 
     private fun positionIsland(apply: Boolean = true) {
@@ -519,57 +626,77 @@ class GlassOverlayService : AccessibilityService() {
         }
 
         if (lastTargetW != Dp.Unspecified && lastTargetH != Dp.Unspecified) {
-            lp.width = dp(lastTargetW.value) + dp(8f)
-            lp.height = dp(lastTargetH.value) + dp(8f)
+            lp.width = dp(lastTargetW.value) + dp(12f)
+            lp.height = dp(lastTargetH.value) + dp(12f)
         }
-        if (apply) island?.let { runCatching { wm.updateViewLayout(it, lp) } }
+        if (apply) safeUpdate(island, lp)
     }
 
-    private fun resizeIsland(w: Dp, h: Dp) {
+    /**
+     * Synchronizes overlay window size without jitter:
+     * - Expands immediately (frame 0) so animations never clip.
+     * - Shrinks only when [settled] is true (after spring animation converges).
+     */
+    private fun syncIslandWindow(w: Dp, h: Dp, settled: Boolean) {
         val lp = islandLp ?: return
         lastTargetW = w; lastTargetH = h
-        val pad = dp(8f)
+        val pad = dp(12f)
         val tw = dp(w.value) + pad
         val th = dp(h.value) + pad
-        shrinkJob?.cancel()
-        if (tw >= lp.width || th >= lp.height) {
+        if (tw > lp.width || th > lp.height) {
             lp.width = maxOf(tw, lp.width)
             lp.height = maxOf(th, lp.height)
-            island?.let { runCatching { wm.updateViewLayout(it, lp) } }
-        }
-        shrinkJob = scope.launch {
-            delay(620)
+            safeUpdate(island, lp)
+        } else if (settled && (lp.width != tw || lp.height != th)) {
             lp.width = tw
             lp.height = th
-            island?.let { runCatching { wm.updateViewLayout(it, lp) } }
+            safeUpdate(island, lp)
         }
     }
 
-    private fun navParams() = base(
-        WindowManager.LayoutParams.MATCH_PARENT,
-        dp(if (Prefs.navStyle == 2) 48f + Prefs.navBottom else Prefs.navZone + Prefs.navBottom), true
-    ).apply { gravity = Gravity.BOTTOM }
+    /**
+     * Centered bottom gesture window: leaves left & right bottom app corners 100% unblocked,
+     * slims touch height when the keyboard (IME) is open, and disables touches on the Lock Screen.
+     */
+    private fun navParams(): WindowManager.LayoutParams {
+        val screenW = wm.currentWindowMetrics.bounds.width().coerceAtLeast(dp(320f))
+        val desiredW = dp(if (Prefs.navStyle == 2) Prefs.navWidth + 116f else Prefs.navWidth + 76f)
+            .coerceAtMost(screenW)
+        val effZone = if (SystemState.imeOpen && Prefs.navStyle != 2) {
+            (Prefs.navZone * 0.68f).coerceAtLeast(13f)
+        } else Prefs.navZone
+        val desiredH = dp(if (Prefs.navStyle == 2) 48f + Prefs.navBottom else effZone + Prefs.navBottom)
+        return base(desiredW, desiredH, touchable = !SystemState.keyguardLocked).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        }
+    }
 
     private fun showNav() {
         if (nav != null) return
         nav = compose {
             val inLauncher = SystemState.foregroundPkg == packageName
+            val hideOnLock = SystemState.keyguardLocked
             val dimInGame = SystemState.isForegroundGame && !inLauncher
-            val alpha by animateFloatAsState(if (dimInGame) 0.35f else 1f, tween(250), label = "nava")
-            val isSettingsLight = Prefs.themeMode == 1 || (Prefs.themeMode == 0 && !SystemState.systemDarkTheme)
-            val lightBg = when {
-                inLauncher && SystemState.launcherSettingsOpen -> isSettingsLight
-                inLauncher -> !SystemState.wallpaperDarkBottom
-                else -> SystemState.appBottomLight
+            val targetAlpha = when {
+                hideOnLock -> 0f
+                dimInGame -> 0.35f
+                else -> 1f
             }
-            Box(Modifier.fillMaxSize().alpha(alpha)) {
-                NavBar(onAction = ::action, lightBackground = lightBg)
+            val alpha by animateFloatAsState(targetAlpha, tween(200), label = "nava")
+            if (alpha > 0.01f) {
+                val isSettingsLight = Prefs.themeMode == 1 || (Prefs.themeMode == 0 && !SystemState.systemDarkTheme)
+                val lightBg = when {
+                    inLauncher && SystemState.launcherSettingsOpen -> isSettingsLight
+                    inLauncher -> !SystemState.wallpaperDarkBottom
+                    else -> SystemState.appBottomLight
+                }
+                Box(Modifier.fillMaxSize().alpha(alpha)) {
+                    NavBar(onAction = ::action, lightBackground = lightBg)
+                }
             }
         }
-        wm.addView(nav, navParams())
+        safeAdd(nav, navParams())
     }
-
-    private fun remove(v: View?) { v?.let { runCatching { wm.removeView(it) } } }
 }
 
 class OverlayOwner : LifecycleOwner, SavedStateRegistryOwner {

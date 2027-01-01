@@ -1,5 +1,6 @@
 package com.glass.launcher.core
 
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -20,6 +21,7 @@ import android.media.session.MediaController
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.SystemClock
@@ -28,6 +30,7 @@ import android.os.Vibrator
 import android.provider.Settings
 import android.telephony.SignalStrength
 import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import android.view.Surface
 import androidx.compose.runtime.getValue
@@ -47,15 +50,26 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 data class MediaInfo(
-    val title: String, val artist: String, val art: Bitmap?, val playing: Boolean,
-    val pkg: String, val controller: MediaController?
+    val title: String,
+    val artist: String,
+    val art: Bitmap?,
+    val accentArgb: Int,
+    val playing: Boolean,
+    val pkg: String,
+    val controller: MediaController?,
 )
 
 data class Flash(
-    val kind: Int, val pkg: String, val title: String, val text: String,
-    val icon: Drawable?, val intent: PendingIntent? = null,
+    val kind: Int,
+    val pkg: String,
+    val title: String,
+    val text: String,
+    val icon: Drawable?,
+    val appBadge: Drawable? = null,
+    val intent: PendingIntent? = null,
+    val notifKey: String = "",
     val extra: Int = 0,
-    val stamp: Long = System.currentTimeMillis()
+    val stamp: Long = System.currentTimeMillis(),
 ) {
     companion object {
         const val NOTIF = 0
@@ -77,6 +91,7 @@ object SystemState {
     var cellLevel by mutableIntStateOf(0)        // 0..4
     var hasSim by mutableStateOf(true)
     var mobileData by mutableStateOf(false)
+    var mobileType by mutableStateOf("4G")
     var airplane by mutableStateOf(false)
     var silent by mutableStateOf(false)
     var ringerMode by mutableIntStateOf(AudioManager.RINGER_MODE_NORMAL)
@@ -86,10 +101,13 @@ object SystemState {
     var media by mutableStateOf<MediaInfo?>(null)
     var flash by mutableStateOf<Flash?>(null)
 
-    // Foreground & game/fullscreen tracking
+    // Foreground, lockscreen, notification shade, IME & game/fullscreen tracking
     var foregroundPkg by mutableStateOf("")
     var isForegroundGame by mutableStateOf(false)
     var systemStatusBarVisible by mutableStateOf(true)
+    var keyguardLocked by mutableStateOf(false)
+    var shadeOpen by mutableStateOf(false)
+    var imeOpen by mutableStateOf(false)
     var systemDarkTheme by mutableStateOf(true)
     var screenRotation by mutableIntStateOf(Surface.ROTATION_0)
     var overlayRunning by mutableStateOf(false)
@@ -106,18 +124,18 @@ object SystemState {
     var appTopLight by mutableStateOf(false)     // true when app header behind Status Bar is light
     var appBottomLight by mutableStateOf(false)  // true when app bottom behind Nav Bar is light
 
-    /** Hysteresis deadband (0.46..0.56) prevents flickering on mid-grey backgrounds. */
+    /** Hysteresis deadband (0.45..0.56) prevents flickering on mid-grey backgrounds. */
     fun applyAppLuminance(topLum: Float, bottomLum: Float) {
         if (topLum >= 0f) {
             appTopLight = when {
-                appTopLight && topLum < 0.46f -> false
+                appTopLight && topLum < 0.45f -> false
                 !appTopLight && topLum > 0.56f -> true
                 else -> appTopLight
             }
         }
         if (bottomLum >= 0f) {
             appBottomLight = when {
-                appBottomLight && bottomLum < 0.46f -> false
+                appBottomLight && bottomLum < 0.45f -> false
                 !appBottomLight && bottomLum > 0.56f -> true
                 else -> appBottomLight
             }
@@ -181,9 +199,17 @@ object SystemState {
         return false
     }
 
+    fun refreshKeyguard(ctx: Context) {
+        keyguardLocked = runCatching {
+            ctx.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        }.getOrDefault(false)
+    }
+
     fun updateForeground(ctx: Context, pkg: String) {
         if (pkg.isBlank()) return
         foregroundPkg = pkg
+        shadeOpen = false
+        refreshKeyguard(ctx)
         isForegroundGame = isGamePackage(ctx, pkg)
         systemDarkTheme = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
@@ -270,6 +296,7 @@ object SystemState {
         started = true
         val c = ctx.applicationContext
         systemDarkTheme = (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        refreshKeyguard(c)
 
         // Torch / Flashlight
         runCatching {
@@ -292,11 +319,10 @@ object SystemState {
             override fun onReceive(context: Context, i: Intent) {
                 val lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 100)
                 val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                battery = lvl * 100 / scale
+                battery = (lvl * 100 / scale).coerceIn(0, 100)
                 val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
                 val nowCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL &&
-                    i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                    (status == BatteryManager.BATTERY_STATUS_FULL && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
                 if (nowCharging != charging && battReady) {
                     flash = Flash(if (nowCharging) Flash.CHARGING else Flash.UNPLUGGED, "", "", "", null)
                 }
@@ -306,13 +332,20 @@ object SystemState {
         }
         ContextCompat.registerReceiver(c, batt, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // Power save / airplane / ringer / DND
+        // Power save / airplane / ringer / DND / screen lock-unlock / Wi-Fi toggle
         val pm = c.getSystemService(android.os.PowerManager::class.java)
         val am = c.getSystemService(AudioManager::class.java)
         val nm = c.getSystemService(NotificationManager::class.java)
+        val wm = c.getSystemService(WifiManager::class.java)
+
         fun refreshMisc(action: String? = null) {
+            refreshKeyguard(c)
             powerSave = pm.isPowerSaveMode
             airplane = Settings.Global.getInt(c.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+            if (airplane || !wm.isWifiEnabled) {
+                wifiOn = false
+                wifiLevel = 0
+            }
             val prevRinger = ringerMode
             val prevDnd = dnd
             ringerMode = am.ringerMode
@@ -345,9 +378,13 @@ object SystemState {
             addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
         }, ContextCompat.RECEIVER_EXPORTED)
 
-        // Headphones / Bluetooth audio device popup (zero extra permissions)
+        // Headphones / Bluetooth audio device popup
         runCatching {
             am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -370,43 +407,111 @@ object SystemState {
             }, null)
         }
 
-        // Wi-Fi + mobile data
+        // Accurate Wi-Fi + Mobile Data state (clears Wi-Fi immediately on cellular switch!)
         val cm = c.getSystemService(ConnectivityManager::class.java)
-        val wm = c.getSystemService(WifiManager::class.java)
-        val wifiNets = HashSet<Network>()
-        fun onCaps(n: Network, caps: NetworkCapabilities?) {
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                wifiNets.add(n)
-                val rssi = caps.signalStrength
-                val max = wm.maxSignalLevel.coerceAtLeast(1)
-                wifiLevel = if (rssi == NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED) 3
-                else (wm.calculateSignalLevel(rssi) * 3 + max / 2) / max
+        val activeWifiNets = ConcurrentHashMap<Network, Int>()
+
+        fun syncWifiState() {
+            if (!wm.isWifiEnabled || airplane) {
+                activeWifiNets.clear()
+                wifiOn = false
+                wifiLevel = 0
+            } else {
+                wifiOn = activeWifiNets.isNotEmpty()
+                wifiLevel = activeWifiNets.values.maxOrNull() ?: 0
             }
-            wifiOn = wifiNets.isNotEmpty()
         }
+
+        // Dedicated Wi-Fi transport tracker (catches captive-portal / local Wi-Fi AND instant Wi-Fi loss)
         runCatching {
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            val wifiReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(wifiReq, object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    mobileData = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    onCaps(network, caps)
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        val rssi = caps.signalStrength
+                        val max = wm.maxSignalLevel.coerceAtLeast(1)
+                        val lvl = if (rssi == NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED) 3
+                        else ((wm.calculateSignalLevel(rssi) * 3 + max / 2) / max).coerceIn(1, 3)
+                        activeWifiNets[network] = lvl
+                    } else {
+                        activeWifiNets.remove(network)
+                    }
+                    syncWifiState()
                 }
                 override fun onLost(network: Network) {
-                    wifiNets.remove(network); wifiOn = wifiNets.isNotEmpty(); mobileData = false
+                    activeWifiNets.remove(network)
+                    syncWifiState()
                 }
             })
         }
 
-        // Cellular signal
+        // Default active data network tracker
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    val isCell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    mobileData = isCell && !isWifi
+                    if (!isWifi && !wm.isWifiEnabled) {
+                        activeWifiNets.clear()
+                        syncWifiState()
+                    }
+                }
+                override fun onLost(network: Network) {
+                    mobileData = false
+                    activeWifiNets.remove(network)
+                    syncWifiState()
+                }
+            })
+        }
+
+        // Cellular signal & network generation (5G / LTE / 4G / 3G)
         val tm = c.getSystemService(TelephonyManager::class.java)
         hasSim = tm.simState == TelephonyManager.SIM_STATE_READY
         runCatching {
-            tm.registerTelephonyCallback(c.mainExecutor, object : TelephonyCallback(),
-                TelephonyCallback.SignalStrengthsListener {
-                override fun onSignalStrengthsChanged(s: SignalStrength) {
-                    cellLevel = s.level.coerceIn(0, 4)
-                    hasSim = tm.simState == TelephonyManager.SIM_STATE_READY
+            tm.registerTelephonyCallback(
+                c.mainExecutor,
+                object : TelephonyCallback(),
+                    TelephonyCallback.SignalStrengthsListener,
+                    TelephonyCallback.DisplayInfoListener {
+                    override fun onSignalStrengthsChanged(s: SignalStrength) {
+                        cellLevel = s.level.coerceIn(0, 4)
+                        hasSim = tm.simState == TelephonyManager.SIM_STATE_READY
+                    }
+                    override fun onDisplayInfoChanged(info: TelephonyDisplayInfo) {
+                        val ov = info.overrideNetworkType
+                        mobileType = when {
+                            ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA ||
+                                ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED ||
+                                info.networkType == TelephonyManager.NETWORK_TYPE_NR -> "5G"
+                            info.networkType == TelephonyManager.NETWORK_TYPE_LTE ||
+                                ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA ||
+                                ov == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO -> "4G"
+                            info.networkType == TelephonyManager.NETWORK_TYPE_HSPAP ||
+                                info.networkType == TelephonyManager.NETWORK_TYPE_HSPA ||
+                                info.networkType == TelephonyManager.NETWORK_TYPE_UMTS -> "3G"
+                            info.networkType == TelephonyManager.NETWORK_TYPE_EDGE ||
+                                info.networkType == TelephonyManager.NETWORK_TYPE_GPRS -> "E"
+                            else -> "4G"
+                        }
+                    }
                 }
-            })
+            )
+        }.onFailure {
+            // Fallback without DisplayInfoListener if carrier restricts display info
+            runCatching {
+                tm.registerTelephonyCallback(
+                    c.mainExecutor,
+                    object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
+                        override fun onSignalStrengthsChanged(s: SignalStrength) {
+                            cellLevel = s.level.coerceIn(0, 4)
+                            hasSim = tm.simState == TelephonyManager.SIM_STATE_READY
+                        }
+                    }
+                )
+            }
         }
         runCatching { tm.signalStrength?.let { cellLevel = it.level.coerceIn(0, 4) } }
     }
