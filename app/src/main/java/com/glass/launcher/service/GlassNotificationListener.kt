@@ -186,17 +186,88 @@ class GlassNotificationListener : NotificationListenerService() {
 
         val appIcon = runCatching { packageManager.getApplicationIcon(sbn.packageName) }.getOrNull()
         val largeAvatar = runCatching { n.getLargeIcon()?.loadDrawable(this) }.getOrNull()
+        val glowColor = resolveAppBrandColor(sbn.packageName, appIcon, n.color)
 
         SystemState.flash = Flash(
             kind = Flash.NOTIF,
             pkg = sbn.packageName,
             title = title,
             text = text,
-            icon = largeAvatar ?: appIcon,
-            appBadge = if (largeAvatar != null) appIcon else null,
+            icon = appIcon ?: largeAvatar,
+            appBadge = appIcon,
             intent = n.contentIntent,
-            notifKey = sbn.key
+            notifKey = sbn.key,
+            colorArgb = glowColor
         )
+    }
+
+    private val brandColorCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun resolveAppBrandColor(pkg: String, appIcon: android.graphics.drawable.Drawable?, notifColor: Int): Int {
+        brandColorCache[pkg]?.let { return it }
+        val p = pkg.lowercase()
+        val known: Long? = when {
+            p.contains("whatsapp") -> 0xFF25D366
+            p.contains("telegram") || p.contains("challegram") -> 0xFF2AABEE
+            p == "com.facebook.orca" || p.contains("messenger") -> 0xFF0084FF
+            p.contains("facebook") -> 0xFF1877F2
+            p.contains("instagram") -> 0xFFFF306C
+            p.contains("youtube") -> 0xFFFF1744
+            p.contains("snapchat") -> 0xFFFFD600
+            p.contains("musically") || p.contains("trill") || p.contains("tiktok") -> 0xFF00F2EA
+            p == "com.google.android.gm" || p.contains("gmail") -> 0xFFEA4335
+            p.contains("spotify") -> 0xFF1ED760
+            p.contains("anghami") -> 0xFFA855F7
+            p.contains("discord") -> 0xFF5865F2
+            p.contains("twitter") || p == "com.twitter.android" -> 0xFF7CC4FF
+            p.contains("truecaller") || p.contains("dialer") -> 0xFF0A84FF
+            p.contains("messaging") || p.contains("mms") -> 0xFF34C759
+            else -> null
+        }
+        val computed = known?.toInt() ?: run {
+            val fromIcon = appIcon?.let { d ->
+                runCatching {
+                    val bmp = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+                    val cv = android.graphics.Canvas(bmp)
+                    d.setBounds(0, 0, 24, 24)
+                    d.draw(cv)
+                    val col = extractLuminousHue(bmp)
+                    bmp.recycle()
+                    col
+                }.getOrNull()
+            }
+            fromIcon ?: if (notifColor != 0) boostLuminous(notifColor) else 0xFF0A84FF.toInt()
+        }
+        brandColorCache[pkg] = computed
+        return computed
+    }
+
+    private fun extractLuminousHue(b: Bitmap): Int? {
+        val hsv = FloatArray(3)
+        var bestSat = 0.18f
+        var bestHue = -1f
+        for (y in 2 until b.height - 2 step 2) {
+            for (x in 2 until b.width - 2 step 2) {
+                val px = b.getPixel(x, y)
+                if ((px ushr 24) < 160) continue
+                android.graphics.Color.colorToHSV(px, hsv)
+                if (hsv[1] > bestSat && hsv[2] > 0.22f) {
+                    bestSat = hsv[1]
+                    bestHue = hsv[0]
+                }
+            }
+        }
+        if (bestHue < 0f) return null
+        return android.graphics.Color.HSVToColor(floatArrayOf(bestHue, bestSat.coerceAtLeast(0.76f), 1f))
+    }
+
+    private fun boostLuminous(c: Int): Int {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(c, hsv)
+        if (hsv[1] < 0.15f) return 0xFF64D2FF.toInt()
+        hsv[1] = hsv[1].coerceAtLeast(0.75f)
+        hsv[2] = 1f
+        return android.graphics.Color.HSVToColor(hsv)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {

@@ -207,12 +207,21 @@ object Prefs {
     var islandHeight by float("islandHeight", 35f)
     var islandX by float("islandX", 0f)
     var islandY by float("islandY", 0f)
+    var islandGlow by bool("islandGlow", true)
+    var islandGlowSpread by float("islandGlowSpread", 28f)      // dp diffusion spread
+    var islandGlowIntensity by float("islandGlowInt", 0.88f)    // 0.3..1.0 optical brightness
+    var islandMicroGlyph by bool("islandMicroGlyph", true)      // subtle mini glyph inside pill
+    var islandCamLed by bool("islandCamLed", true)              // green LED when camera in use
+    var islandMicLed by bool("islandMicLed", true)              // orange LED when mic in use
+    var islandLedSize by float("islandLedSize", 6f)             // 4..9 dp privacy LED size
+    var islandTapAction by int("islandTapAct", 0)               // 0 torch, 1 ringer, 2 notifs, 3 lock, 4 none
+    var islandSwipeAction by int("islandSwipeAct", 0)           // 0 ringer, 1 quick settings, 2 none
     var islandCharging by bool("islandCharging", true)
     var islandMedia by bool("islandMedia", true)
     var islandNotifs by bool("islandNotifs", true)
     var islandRinger by bool("islandRinger", true)
     var islandHeadset by bool("islandHeadset", true)
-    var islandDuration by float("islandDuration", 4f)
+    var islandDuration by float("islandDuration", 4.2f)
 
     // ---------- Navigation bar ----------
     var navEnabled by bool("navEnabled", true)

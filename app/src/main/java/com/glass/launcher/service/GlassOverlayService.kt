@@ -46,6 +46,7 @@ import com.glass.launcher.core.SystemState
 import com.glass.launcher.ui.DynamicIsland
 import com.glass.launcher.ui.InkDark
 import com.glass.launcher.ui.IslandAnchor
+import com.glass.launcher.ui.IslandBezelPad
 import com.glass.launcher.ui.NavAction
 import com.glass.launcher.ui.NavBar
 import com.glass.launcher.ui.StatusBar
@@ -143,9 +144,10 @@ class GlassOverlayService : AccessibilityService() {
         }
         scope.launch {
             snapshotFlow {
+                val camOrMic = (Prefs.islandCamLed && SystemState.cameraInUse) || (Prefs.islandMicLed && SystemState.micInUse)
                 val hidden = SystemState.keyguardLocked || SystemState.shadeOpen ||
-                    (Prefs.islandHideInGames && SystemState.isForegroundGame) ||
-                    (!Prefs.islandIdle && SystemState.media?.playing != true && SystemState.timerTotalSec <= 0 && !SystemState.torchOn && SystemState.flash == null)
+                    (Prefs.islandHideInGames && SystemState.isForegroundGame && !camOrMic) ||
+                    (!Prefs.islandIdle && !camOrMic && SystemState.media?.playing != true && SystemState.timerTotalSec <= 0 && !SystemState.torchOn && SystemState.flash == null)
                 hidden
             }.collect { untouchable ->
                 val lp = islandLp ?: return@collect
@@ -535,8 +537,9 @@ class GlassOverlayService : AccessibilityService() {
     private fun showIsland() {
         if (island != null) return
         val side = islandAnchor == IslandAnchor.LEFT || islandAnchor == IslandAnchor.RIGHT
-        val initW = if (side) dp(Prefs.islandHeight + 12f) else dp(Prefs.islandWidth + 12f)
-        val initH = if (side) dp(Prefs.islandWidth + 12f) else dp(Prefs.islandHeight + 12f)
+        val bezel = IslandBezelPad.value
+        val initW = if (side) dp(Prefs.islandHeight + bezel + 4f) else dp(Prefs.islandWidth + 8f)
+        val initH = if (side) dp(Prefs.islandWidth + 8f) else dp(Prefs.islandHeight + bezel + 4f)
         val lp = base(initW, initH, true)
         islandLp = lp
         island = compose {
@@ -577,6 +580,7 @@ class GlassOverlayService : AccessibilityService() {
         val sh = metrics.bounds.height().coerceAtLeast(1)
         val cutout = metrics.windowInsets.displayCutout
         val baseThickness = dp(Prefs.islandHeight)
+        val bezelPx = dp(IslandBezelPad.value)
 
         if (portraitCamDepthPx <= 0) portraitCamDepthPx = statusHeight() / 2
 
@@ -594,19 +598,21 @@ class GlassOverlayService : AccessibilityService() {
             portraitCamDepthPx = rect.centerY()
         }
 
+        // Subtract constant bezelPx so the capsule inside DynamicIsland sits at exact camera coordinates
+        // while leaving bezelPx + spreadPx of unclipped canvas for the diffused Gaussian light bloom!
         when (islandAnchor) {
             IslandAnchor.LEFT -> {
                 val camX = rect?.centerX() ?: portraitCamDepthPx
                 val camY = rect?.centerY() ?: ((1f - portraitCamRatio) * sh).toInt()
                 lp.gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
-                lp.x = (camX - baseThickness / 2 + dp(Prefs.islandY)).coerceAtLeast(0)
+                lp.x = camX - baseThickness / 2 - bezelPx + dp(Prefs.islandY)
                 lp.y = (camY - sh / 2) + dp(Prefs.islandX)
             }
             IslandAnchor.RIGHT -> {
                 val camX = rect?.centerX() ?: (sw - portraitCamDepthPx)
                 val camY = rect?.centerY() ?: (portraitCamRatio * sh).toInt()
                 lp.gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT
-                lp.x = ((sw - camX) - baseThickness / 2 + dp(Prefs.islandY)).coerceAtLeast(0)
+                lp.x = (sw - camX) - baseThickness / 2 - bezelPx + dp(Prefs.islandY)
                 lp.y = (camY - sh / 2) - dp(Prefs.islandX)
             }
             IslandAnchor.BOTTOM -> {
@@ -614,35 +620,34 @@ class GlassOverlayService : AccessibilityService() {
                 val camY = rect?.centerY() ?: (sh - portraitCamDepthPx)
                 lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 lp.x = (camX - sw / 2) - dp(Prefs.islandX)
-                lp.y = ((sh - camY) - baseThickness / 2 + dp(Prefs.islandY)).coerceAtLeast(0)
+                lp.y = (sh - camY) - baseThickness / 2 - bezelPx + dp(Prefs.islandY)
             }
             else -> {
                 val camX = rect?.centerX() ?: (portraitCamRatio * sw).toInt()
                 val camY = rect?.centerY() ?: portraitCamDepthPx
                 lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 lp.x = (camX - sw / 2) + dp(Prefs.islandX)
-                lp.y = (camY - baseThickness / 2 + dp(Prefs.islandY)).coerceAtLeast(0)
+                lp.y = camY - baseThickness / 2 - bezelPx + dp(Prefs.islandY)
             }
         }
 
         if (lastTargetW != Dp.Unspecified && lastTargetH != Dp.Unspecified) {
-            lp.width = dp(lastTargetW.value) + dp(12f)
-            lp.height = dp(lastTargetH.value) + dp(12f)
+            lp.width = dp(lastTargetW.value)
+            lp.height = dp(lastTargetH.value)
         }
         if (apply) safeUpdate(island, lp)
     }
 
     /**
      * Synchronizes overlay window size without jitter:
-     * - Expands immediately (frame 0) so animations never clip.
-     * - Shrinks only when [settled] is true (after spring animation converges).
+     * - Expands immediately (frame 0) for unclipped Gaussian light diffusion.
+     * - Shrinks back to compact pill bounds once [settled] (light decay complete).
      */
     private fun syncIslandWindow(w: Dp, h: Dp, settled: Boolean) {
         val lp = islandLp ?: return
         lastTargetW = w; lastTargetH = h
-        val pad = dp(12f)
-        val tw = dp(w.value) + pad
-        val th = dp(h.value) + pad
+        val tw = dp(w.value)
+        val th = dp(h.value)
         if (tw > lp.width || th > lp.height) {
             lp.width = maxOf(tw, lp.width)
             lp.height = maxOf(th, lp.height)

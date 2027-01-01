@@ -1,49 +1,35 @@
 package com.glass.launcher.ui
 
 import android.content.Context
-import android.content.Intent
-import android.graphics.Bitmap
-import android.media.AudioManager
-import android.media.MediaMetadata
-import android.media.session.PlaybackState
+import android.graphics.BlurMaskFilter
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -51,48 +37,42 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.glass.launcher.core.Flash
-import com.glass.launcher.core.MediaInfo
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
-import com.glass.launcher.core.tr
 import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 
 object IslandAnchor {
     const val TOP = 0     // Portrait (ROTATION_0)
@@ -101,20 +81,25 @@ object IslandAnchor {
     const val BOTTOM = 3  // Upside-down 180°
 }
 
-private enum class Mode {
-    HIDDEN, IDLE, MEDIA, TIMER, TORCH, CHARGING, RINGER, HEADSET, TIMER_DONE, NOTIF, EXPANDED
-}
+/** Constant bezel-side padding so the capsule's screen position never shifts by even 1px when glowing. */
+val IslandBezelPad = 14.dp
 
-private val IosAmber = Color(0xFFFF9F0A)
-private val IosIndigo = Color(0xFF5E5CE6)
-private val CameraClearance = 34.dp
+private val LedCameraGreen = Color(0xFF30D158)
+private val LedCameraCore = Color(0xFFB8FFD0)
+private val LedMicOrange = Color(0xFFFF9500)
+private val LedMicCore = Color(0xFFFFE4B5)
+private val OpticalDecayEasing = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
 
 /**
- * Ultra-realistic, rock-stable Dynamic Island:
- * - Zero-jitter WindowManager synchronization (synchronous expand + settled shrink).
- * - Hardware camera keep-out clearance in both compact wings and expanded cards.
- * - Authentic iOS Dual Live-Activity detached circle bubble when Music + Timer/Torch run together.
- * - Portrait & Landscape physical camera lock, elastic touch physics, scrubbable seek bar, Control Hub.
+ * Refined, Minimalist Optical Dynamic Island:
+ * - Never balloons into intrusive screen-blocking banners.
+ * - Ignites a diffused, multi-layered Gaussian light aura in the notifying app's brand color
+ *   (e.g. Emerald Green for WhatsApp) that naturally decays like a physical light source.
+ * - Houses a realistic hardware-style indicator lamp inside the capsule:
+ *     • Emerald Green LED when the Camera is in use
+ *     • Warm Orange LED when the Microphone is in use
+ * - Interactive right in place: tap while glowing opens the notification; tap/swipe controls music
+ *   or triggers quick actions (Torch, Silent/Ring, Notifications) with tactile light feedback.
  */
 @Composable
 fun DynamicIsland(
@@ -125,249 +110,305 @@ fun DynamicIsland(
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    val cfg = LocalConfiguration.current
-    val screenW = cfg.screenWidthDp.dp
+    val scope = rememberCoroutineScope()
     val sideAnchored = anchor == IslandAnchor.LEFT || anchor == IslandAnchor.RIGHT
 
-    var expanded by remember { mutableStateOf(false) }
-    var hubTab by remember { mutableIntStateOf(0) } // 0 = media, 1 = controls/timer
-    var showTimerChips by remember { mutableStateOf(false) }
-    var tucked by remember { mutableStateOf(false) }
-    var showFlash by remember { mutableStateOf<Flash?>(null) }
-    var pressed by remember { mutableStateOf(false) }
-    var dragX by remember { mutableFloatStateOf(0f) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-    var lastTouch by remember { mutableLongStateOf(0L) }
+    val pillW = if (sideAnchored) Prefs.islandHeight.dp else Prefs.islandWidth.dp
+    val pillH = if (sideAnchored) Prefs.islandWidth.dp else Prefs.islandHeight.dp
 
     val flash = SystemState.flash
     val media = SystemState.media?.takeIf { Prefs.islandMedia }
-    val timerActive = SystemState.timerTotalSec > 0
-    val torchActive = SystemState.torchOn
+    val camLedOn = Prefs.islandCamLed && SystemState.cameraInUse
+    val micLedOn = Prefs.islandMicLed && SystemState.micInUse
 
-    // Collapse if device locks or notification shade opens
-    LaunchedEffect(SystemState.keyguardLocked, SystemState.shadeOpen) {
-        if (SystemState.keyguardLocked || SystemState.shadeOpen) {
-            expanded = false
-            showTimerChips = false
+    var activeFlash by remember { mutableStateOf<Flash?>(null) }
+    var targetGlowArgb by remember { mutableIntStateOf(0xFF25D366.toInt()) }
+    val lightAnim = remember { Animatable(0f) }
+    val shimmerAngle = remember { Animatable(0f) }
+
+    var pressed by remember { mutableStateOf(false) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+
+    fun triggerLocalPulse(colorArgb: Int, durationMs: Int = 1500) {
+        if (!Prefs.islandGlow) return
+        targetGlowArgb = colorArgb
+        scope.launch {
+            lightAnim.animateTo(0.85f, tween(160, easing = FastOutSlowInEasing))
+            lightAnim.animateTo(0f, tween(durationMs, easing = OpticalDecayEasing))
+        }
+        scope.launch {
+            shimmerAngle.snapTo(0f)
+            shimmerAngle.animateTo(360f, tween(900, easing = FastOutSlowInEasing))
         }
     }
 
-    LaunchedEffect(media?.title, timerActive, torchActive) { tucked = false }
-
+    // Physical light ignition -> gentle breath -> natural optical decay
     LaunchedEffect(flash) {
         if (flash == null) {
-            if (showFlash?.kind == Flash.NOTIF) showFlash = null
+            if (activeFlash?.kind == Flash.NOTIF) {
+                activeFlash = null
+                lightAnim.animateTo(0f, tween(320, easing = OpticalDecayEasing))
+            }
             return@LaunchedEffect
         }
         val allowed = when (flash.kind) {
             Flash.NOTIF -> Prefs.islandNotifs
-            Flash.CHARGING -> Prefs.islandCharging
+            Flash.CHARGING, Flash.UNPLUGGED -> Prefs.islandCharging
             Flash.RINGER -> Prefs.islandRinger
             Flash.HEADSET -> Prefs.islandHeadset
-            Flash.TIMER_DONE -> true
+            Flash.TORCH, Flash.TIMER_DONE -> true
             else -> false
         }
-        if (allowed && System.currentTimeMillis() - flash.stamp < 3000 && !SystemState.keyguardLocked) {
-            showFlash = flash
-            haptic(view)
-            val ms = when (flash.kind) {
-                Flash.RINGER -> 2200L
-                Flash.CHARGING, Flash.HEADSET -> 2700L
-                Flash.TIMER_DONE -> 6000L
-                else -> (Prefs.islandDuration * 1000f).toLong()
-            }
-            delay(ms)
-            if (showFlash === flash) showFlash = null
+        if (!allowed || System.currentTimeMillis() - flash.stamp > 3500L || SystemState.keyguardLocked) {
+            return@LaunchedEffect
         }
-    }
+        activeFlash = flash
+        targetGlowArgb = flash.colorArgb
+        haptic(view)
 
-    LaunchedEffect(expanded, lastTouch) {
-        if (expanded) {
-            delay(10_000L)
-            expanded = false
-            showTimerChips = false
+        if (!Prefs.islandGlow) {
+            delay((Prefs.islandDuration * 1000f).toLong())
+            if (activeFlash === flash) activeFlash = null
+            return@LaunchedEffect
         }
-    }
 
-    val hideOverlay = SystemState.keyguardLocked || SystemState.shadeOpen ||
-        (Prefs.islandHideInGames && SystemState.isForegroundGame && !expanded && showFlash == null)
-
-    val mode = when {
-        hideOverlay -> Mode.HIDDEN
-        expanded -> Mode.EXPANDED
-        showFlash?.kind == Flash.NOTIF -> Mode.NOTIF
-        showFlash?.kind == Flash.TIMER_DONE -> Mode.TIMER_DONE
-        showFlash?.kind == Flash.RINGER -> Mode.RINGER
-        showFlash?.kind == Flash.HEADSET -> Mode.HEADSET
-        showFlash?.kind == Flash.CHARGING -> Mode.CHARGING
-        !tucked && media != null && media.playing -> Mode.MEDIA
-        !tucked && timerActive -> Mode.TIMER
-        !tucked && torchActive -> Mode.TORCH
-        Prefs.islandIdle -> Mode.IDLE
-        else -> Mode.HIDDEN
-    }
-
-    // Secondary detached bubble when Music is playing AND Timer or Torch is also active (iOS dual Live Activity!)
-    val hasSecondaryBubble = !sideAnchored && mode == Mode.MEDIA && (timerActive || torchActive)
-
-    val bw = Prefs.islandWidth.dp
-    val bh = Prefs.islandHeight.dp
-    val cardW = if (sideAnchored) minOf(screenW - 36.dp, 352.dp) else minOf(screenW - 22.dp, 392.dp)
-    val activeTab = if (media != null && hubTab == 0) 0 else 1
-
-    val (tw, th) = when (mode) {
-        Mode.HIDDEN -> bh to bh
-        Mode.IDLE -> if (sideAnchored) bh to bw else bw to bh
-        Mode.MEDIA -> if (sideAnchored) (bh + 4.dp) to (bw + 64.dp) else (bw + 86.dp) to bh
-        Mode.TIMER -> if (sideAnchored) (bh + 4.dp) to (bw + 58.dp) else (bw + 84.dp) to bh
-        Mode.TORCH -> if (sideAnchored) (bh + 2.dp) to (bw + 44.dp) else (bw + 68.dp) to bh
-        Mode.CHARGING -> minOf(cardW, bw + 148.dp) to (bh + 2.dp)
-        Mode.RINGER -> minOf(cardW, bw + 136.dp) to (bh + 2.dp)
-        Mode.HEADSET -> minOf(cardW, bw + 158.dp) to (bh + 2.dp)
-        Mode.TIMER_DONE -> minOf(cardW, bw + 170.dp) to 48.dp
-        Mode.NOTIF -> cardW to (if (sideAnchored) 82.dp else 94.dp)
-        Mode.EXPANDED -> {
-            val baseExpH = if (activeTab == 0) 196.dp else if (showTimerChips || timerActive) 208.dp else 174.dp
-            cardW to (if (sideAnchored) baseExpH - 18.dp else baseExpH)
+        val totalMs = when (flash.kind) {
+            Flash.TORCH -> 1600L
+            Flash.RINGER -> 2600L
+            Flash.CHARGING, Flash.UNPLUGGED, Flash.HEADSET -> 3100L
+            else -> (Prefs.islandDuration * 1000f).toLong().coerceAtLeast(2200L)
         }
+
+        launch {
+            shimmerAngle.snapTo(0f)
+            shimmerAngle.animateTo(360f, tween(1350, easing = FastOutSlowInEasing))
+        }
+
+        // 1. Soft optical ignition (lamp turning on)
+        lightAnim.animateTo(1f, tween(270, easing = FastOutSlowInEasing))
+        // 2. Subtle living filament breath
+        lightAnim.animateTo(0.86f, tween(260, easing = LinearEasing))
+        lightAnim.animateTo(0.96f, tween(260, easing = FastOutSlowInEasing))
+        // 3. Long smooth natural decay to darkness
+        val decayMs = (totalMs - 790L).toInt().coerceAtLeast(900)
+        lightAnim.animateTo(0f, tween(decayMs, easing = OpticalDecayEasing))
+        if (activeFlash === flash) activeFlash = null
     }
 
-    val bubbleExtraW = if (hasSecondaryBubble) (bh + 8.dp) * 2 else 0.dp
-    val totalTargetW = minOf(screenW, tw + bubbleExtraW)
-    val totalTargetH = th
+    // Perceptual gamma curve makes the fading tail look like a real dimming light source
+    val rawLight = lightAnim.value.coerceIn(0f, 1f)
+    val opticalGain = rawLight.pow(1.55f) * Prefs.islandGlowIntensity
+    val glowColor by animateColorAsState(Color(targetGlowArgb), tween(240), label = "glowHue")
+    val isGlowing = opticalGain > 0.006f
 
-    val isExpanding = mode == Mode.EXPANDED || mode == Mode.NOTIF || mode == Mode.TIMER_DONE
-    val sizeSpring = if (isExpanding) {
-        spring<Dp>(dampingRatio = 0.73f, stiffness = 390f)
-    } else {
-        spring<Dp>(dampingRatio = 0.80f, stiffness = 460f)
-    }
-    val w by animateDpAsState(tw, sizeSpring, label = "iw")
-    val h by animateDpAsState(th, sizeSpring, label = "ih")
-    val a by animateFloatAsState(if (mode == Mode.HIDDEN) 0f else 1f, tween(180), label = "ia")
+    val hideAll = SystemState.keyguardLocked || SystemState.shadeOpen ||
+        (Prefs.islandHideInGames && SystemState.isForegroundGame && !isGlowing && !camLedOn && !micLedOn)
+    val showCapsule = !hideAll && (Prefs.islandIdle || isGlowing || camLedOn || micLedOn || media?.playing == true)
+    val capsuleAlpha by animateFloatAsState(if (showCapsule) 1f else 0f, tween(220), label = "capAlpha")
 
-    val animSettled = abs(w.value - tw.value) < 0.7f && abs(h.value - th.value) < 0.7f
+    // Window canvas padding: expands generously while glowing so Gaussian blur NEVER clips at window edges,
+    // and shrinks tightly around the pill once light finishes fading so surrounding status bar stays touch-free.
+    val spreadDp = (Prefs.islandGlowSpread + 16f).dp
+    val sidePad = if (isGlowing) spreadDp else 4.dp
+    val inwardPad = if (isGlowing) spreadDp else 4.dp
 
-    // Grow overlay window synchronously on composition frame 0 so expanding never clips or jumps
+    val winW = if (sideAnchored) (IslandBezelPad + pillW + inwardPad) else (pillW + sidePad * 2)
+    val winH = if (sideAnchored) (pillH + sidePad * 2) else (IslandBezelPad + pillH + inwardPad)
+
     SideEffect {
-        onWindowBounds(totalTargetW, totalTargetH, false)
+        onWindowBounds(winW, winH, !isGlowing)
     }
-    // Shrink overlay window only after spring has completely settled
-    LaunchedEffect(totalTargetW, totalTargetH, animSettled) {
-        if (animSettled) {
+    LaunchedEffect(isGlowing, winW, winH) {
+        if (!isGlowing) {
             delay(80L)
-            onWindowBounds(totalTargetW, totalTargetH, true)
+            onWindowBounds(winW, winH, true)
         }
     }
 
+    // Subtle tactile micro-response (never enlarges intrusively!)
     val pressScale by animateFloatAsState(
-        targetValue = when {
-            pressed && !expanded -> 1.045f
-            pressed && expanded -> 0.988f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.60f, stiffness = 520f),
-        label = "ipress"
+        targetValue = if (pressed) 0.95f else if (rawLight > 0.82f) 1.022f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+        label = "pillScale"
     )
-    val bounceX by animateFloatAsState(dragX * 0.14f, spring(0.65f, 460f), label = "dx")
-    val bounceY by animateFloatAsState(dragY * 0.14f, spring(0.65f, 460f), label = "dy")
-    val radius = minOf(w / 2, h / 2, 38.dp)
-    val rimBrush = remember {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.17f), Color.White.copy(alpha = 0.05f)))
-    }
+    val nudgeX by animateFloatAsState(dragX * 0.10f, spring(0.7f, 480f), label = "nx")
+    val nudgeY by animateFloatAsState(dragY * 0.10f, spring(0.7f, 480f), label = "ny")
 
-    val naturalDir = LocalLayoutDirection.current
-    // Keep outer pill + secondary bubble physically LTR so camera centering is sub-pixel exact
+    val padTop = if (anchor == IslandAnchor.TOP) IslandBezelPad else if (anchor == IslandAnchor.BOTTOM) inwardPad else sidePad
+    val padBottom = if (anchor == IslandAnchor.BOTTOM) IslandBezelPad else if (anchor == IslandAnchor.TOP) inwardPad else sidePad
+    val padLeft = if (anchor == IslandAnchor.LEFT) IslandBezelPad else if (anchor == IslandAnchor.RIGHT) inwardPad else sidePad
+    val padRight = if (anchor == IslandAnchor.RIGHT) IslandBezelPad else if (anchor == IslandAnchor.LEFT) inwardPad else sidePad
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Box(
+            Modifier
+                .size(winW, winH)
+                .alpha(capsuleAlpha)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    translationX = nudgeX
+                    translationY = nudgeY
+                }
         ) {
-            // Left invisible balance spacer keeps Main Pill locked dead-center on camera when right bubble is shown
-            if (hasSecondaryBubble) {
-                Spacer(Modifier.width(bh + 8.dp))
+            // 1. Hardware-Accelerated Multi-Layer Gaussian Optical Light Source + Pitch-Black OLED Capsule
+            val spreadPxGain = Prefs.islandGlowSpread
+            val sweepDeg = shimmerAngle.value
+            Canvas(Modifier.fillMaxSize()) {
+                val left = padLeft.toPx()
+                val top = padTop.toPx()
+                val pw = pillW.toPx()
+                val ph = pillH.toPx()
+                val right = left + pw
+                val bottom = top + ph
+                val r = minOf(pw, ph) / 2f
+
+                if (opticalGain > 0.005f) {
+                    val baseBlur = spreadPxGain.dp.toPx().coerceAtLeast(8f)
+                    val bloomRatio = 0.88f + 0.12f * rawLight
+                    val outerCol = glowColor
+                    val hotCol = lerp(glowColor, Color.White, 0.32f)
+
+                    drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.FILL
+                        }
+
+                        // Layer A: Wide atmospheric diffused light cloud
+                        paint.color = outerCol.copy(alpha = (0.45f * opticalGain).coerceIn(0f, 1f)).toArgb()
+                        paint.maskFilter = BlurMaskFilter(baseBlur * 1.18f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
+                        val ex = 3.dp.toPx()
+                        nc.drawRoundRect(left - ex, top - ex * 0.5f, right + ex, bottom + ex, r + ex, r + ex, paint)
+
+                        // Layer B: Mid-field saturated brand glow
+                        paint.color = outerCol.copy(alpha = (0.68f * opticalGain).coerceIn(0f, 1f)).toArgb()
+                        paint.maskFilter = BlurMaskFilter(baseBlur * 0.52f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
+                        nc.drawRoundRect(left - 1.dp.toPx(), top, right + 1.dp.toPx(), bottom + 1.5.dp.toPx(), r, r, paint)
+
+                        // Layer C: Luminous inner corona hugging the capsule edge
+                        paint.color = hotCol.copy(alpha = (0.85f * opticalGain).coerceIn(0f, 1f)).toArgb()
+                        paint.maskFilter = BlurMaskFilter((baseBlur * 0.19f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
+                        nc.drawRoundRect(left, top, right, bottom, r, r, paint)
+                    }
+                }
+
+                // Layer D: Pure pitch-black OLED capsule body (blocks inner bleed so camera & LEDs stay razor-sharp)
+                drawRoundRect(
+                    color = Color.Black,
+                    topLeft = Offset(left, top),
+                    size = Size(pw, ph),
+                    cornerRadius = CornerRadius(r, r)
+                )
+
+                // Layer E: Subtle smoked-glass rim at rest, or luminous colored specular rim when glowing
+                val rad = Math.toRadians(sweepDeg.toDouble())
+                val cx = left + pw / 2f
+                val cy = top + ph / 2f
+                val rimStroke = (if (opticalGain > 0.02f) 1.15.dp else 0.65.dp).toPx()
+                val rimBrush = if (opticalGain > 0.02f) {
+                    val hi = lerp(glowColor, Color.White, 0.45f).copy(alpha = (0.92f * opticalGain).coerceIn(0.08f, 0.95f))
+                    val lo = glowColor.copy(alpha = (0.32f * opticalGain).coerceIn(0.04f, 0.5f))
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        colors = listOf(hi, lo, hi),
+                        start = Offset(cx + (pw * 0.6f * cos(rad)).toFloat(), cy + (ph * 0.6f * sin(rad)).toFloat()),
+                        end = Offset(cx - (pw * 0.6f * cos(rad)).toFloat(), cy - (ph * 0.6f * sin(rad)).toFloat())
+                    )
+                } else {
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.03f)),
+                        startY = top,
+                        endY = bottom
+                    )
+                }
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(left + rimStroke / 2f, top + rimStroke / 2f),
+                    size = Size(pw - rimStroke, ph - rimStroke),
+                    cornerRadius = CornerRadius(r, r),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = rimStroke)
+                )
             }
 
+            // 2. Interactive Sleek Capsule Interior (Touch Gestures + Hardware Privacy LEDs + Subtle Micro-Glyph)
             Box(
                 Modifier
-                    .size(w, h)
-                    .graphicsLayer {
-                        scaleX = pressScale
-                        scaleY = pressScale
-                        translationX = bounceX
-                        translationY = bounceY
-                    }
-                    .alpha(a)
-                    .shadow(if (isExpanding) 14.dp else 0.dp, RoundedCornerShape(radius), clip = false)
-                    .clip(RoundedCornerShape(radius))
-                    .background(Color.Black)
-                    .border(0.75.dp, rimBrush, RoundedCornerShape(radius))
-                    .pointerInput(mode, media != null) {
+                    .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
+                    .size(pillW, pillH)
+                    .pointerInput(activeFlash, media?.playing, Prefs.islandTapAction) {
                         detectTapGestures(
                             onPress = {
                                 pressed = true
-                                lastTouch = SystemClock.uptimeMillis()
                                 tryAwaitRelease()
                                 pressed = false
                             },
                             onTap = {
                                 haptic(view)
-                                lastTouch = SystemClock.uptimeMillis()
-                                when (mode) {
-                                    Mode.NOTIF -> {
-                                        val f = showFlash
-                                        showFlash = null
+                                val f = activeFlash
+                                when {
+                                    // 1. Tap while notification glow is active -> opens notification directly!
+                                    f != null && f.kind == Flash.NOTIF && (rawLight > 0.04f || System.currentTimeMillis() - f.stamp < 5000L) -> {
+                                        activeFlash = null
                                         SystemState.flash = null
-                                        openFlashTarget(ctx, f)
+                                        scope.launch { lightAnim.animateTo(0f, tween(200)) }
+                                        openNotification(ctx, f)
                                     }
-                                    Mode.TIMER_DONE -> {
-                                        showFlash = null
-                                        SystemState.flash = null
+                                    // 2. Tap while music is active -> Play/Pause in place with album-colored glow!
+                                    media != null -> {
+                                        val tc = media.controller?.transportControls
+                                        runCatching { if (media.playing) tc?.pause() else tc?.play() }
+                                        triggerLocalPulse(media.accentArgb, 1300)
                                     }
-                                    Mode.EXPANDED -> Unit
-                                    else -> {
-                                        hubTab = if (media != null) 0 else 1
-                                        expanded = true
-                                    }
+                                    // 3. Idle sleek quick action
+                                    else -> performIdleTap(ctx, onGlobalAction, ::triggerLocalPulse)
                                 }
                             },
                             onLongPress = {
                                 haptic(view, true)
-                                lastTouch = SystemClock.uptimeMillis()
-                                if (!expanded) {
-                                    hubTab = if (media != null) 0 else 1
-                                    expanded = true
-                                } else {
-                                    expanded = false
-                                    onOpenSettings()
-                                }
+                                onOpenSettings()
                             }
                         )
                     }
-                    .pointerInput(mode, media != null) {
-                        var sumX = 0f
-                        var sumY = 0f
+                    .pointerInput(activeFlash, media?.playing, Prefs.islandSwipeAction) {
+                        var sx = 0f
+                        var sy = 0f
                         detectDragGestures(
-                            onDragStart = { sumX = 0f; sumY = 0f; lastTouch = SystemClock.uptimeMillis() },
+                            onDragStart = { sx = 0f; sy = 0f },
                             onDragEnd = {
-                                val thPx = 34.dp.toPx()
+                                val th = 26.dp.toPx()
                                 when {
-                                    sumY < -thPx || (anchor == IslandAnchor.LEFT && sumX < -thPx) || (anchor == IslandAnchor.RIGHT && sumX > thPx) -> {
+                                    // Swipe down -> pull down Notification Center
+                                    sy > th && sy > abs(sx) -> {
                                         haptic(view)
-                                        if (showFlash != null) { showFlash = null; SystemState.flash = null }
-                                        else if (expanded) { expanded = false; showTimerChips = false }
-                                        else tucked = !tucked
+                                        onGlobalAction(NavAction.NOTIFS)
                                     }
-                                    !expanded && sumY > thPx -> {
-                                        haptic(view)
-                                        hubTab = if (media != null) 0 else 1
-                                        expanded = true
+                                    // Swipe up -> dismiss active glow
+                                    sy < -th && abs(sy) > abs(sx) -> {
+                                        if (rawLight > 0.02f) {
+                                            haptic(view)
+                                            activeFlash = null
+                                            SystemState.flash = null
+                                            scope.launch { lightAnim.animateTo(0f, tween(220)) }
+                                        }
                                     }
-                                    abs(sumX) > thPx -> {
+                                    // Horizontal swipe -> dismiss glow, skip music track, or idle swipe action
+                                    abs(sx) > th -> {
                                         haptic(view)
-                                        if (showFlash != null) { showFlash = null; SystemState.flash = null }
-                                        else if (expanded && media != null) hubTab = if (hubTab == 0) 1 else 0
-                                        else if (!expanded) tucked = !tucked
+                                        if (activeFlash?.kind == Flash.NOTIF && rawLight > 0.05f) {
+                                            activeFlash = null
+                                            SystemState.flash = null
+                                            scope.launch { lightAnim.animateTo(0f, tween(220)) }
+                                        } else if (media != null) {
+                                            val tc = media.controller?.transportControls
+                                            runCatching { if (sx > 0f) tc?.skipToNext() else tc?.skipToPrevious() }
+                                            triggerLocalPulse(media.accentArgb, 1200)
+                                        } else {
+                                            when (Prefs.islandSwipeAction) {
+                                                0 -> SystemState.cycleRinger(ctx)
+                                                1 -> onGlobalAction(NavAction.QUICK)
+                                            }
+                                        }
                                     }
                                 }
                                 dragX = 0f; dragY = 0f
@@ -375,753 +416,220 @@ fun DynamicIsland(
                             onDragCancel = { dragX = 0f; dragY = 0f },
                             onDrag = { ch, d ->
                                 ch.consume()
-                                sumX += d.x; sumY += d.y
-                                dragX = sumX.coerceIn(-110f, 110f)
-                                dragY = sumY.coerceIn(-90f, 90f)
+                                sx += d.x; sy += d.y
+                                dragX = sx.coerceIn(-80f, 80f)
+                                dragY = sy.coerceIn(-60f, 60f)
                             }
                         )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                CompositionLocalProvider(LocalLayoutDirection provides naturalDir) {
-                    AnimatedContent(
-                        targetState = mode,
-                        transitionSpec = {
-                            (fadeIn(tween(180, 40)) + scaleIn(spring(0.78f, 460f), 0.90f)) togetherWith fadeOut(tween(85))
-                        },
-                        label = "islandMode"
-                    ) { m ->
-                        when (m) {
-                            Mode.MEDIA -> media?.let { CompactMedia(it, sideAnchored) }
-                            Mode.TIMER -> CompactTimer(sideAnchored)
-                            Mode.TORCH -> CompactTorch(sideAnchored) { haptic(view); SystemState.toggleTorch(ctx) }
-                            Mode.CHARGING -> CompactCharging()
-                            Mode.RINGER -> showFlash?.let { CompactRinger(it) }
-                            Mode.HEADSET -> showFlash?.let { CompactHeadset(it) }
-                            Mode.TIMER_DONE -> CompactTimerDone { showFlash = null; SystemState.flash = null }
-                            Mode.NOTIF -> showFlash?.let { NotifContent(it, anchor) }
-                            Mode.EXPANDED -> ExpandedHub(
-                                anchor = anchor,
-                                media = media,
-                                activeTab = activeTab,
-                                onSwitchTab = { haptic(view); hubTab = it },
-                                showTimerChips = showTimerChips,
-                                onToggleTimerChips = { haptic(view); showTimerChips = !showTimerChips },
-                                onCollapse = { haptic(view); expanded = false; showTimerChips = false },
-                                onGlobalAction = { code -> expanded = false; onGlobalAction(code) },
-                                onOpenSettings = { expanded = false; onOpenSettings() },
-                            )
-                            else -> IdleAccentDots(tucked && (media?.playing == true || timerActive || torchActive))
-                        }
                     }
-                }
-            }
-
-            // Detached iOS Secondary Live-Activity Circle Bubble (Timer / Torch while Music plays)
-            AnimatedVisibility(
-                visible = hasSecondaryBubble,
-                enter = fadeIn(tween(180)) + scaleIn(spring(0.68f, 440f), 0.4f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(120), 0.4f)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .size(bh)
-                            .clip(CircleShape)
-                            .background(Color.Black)
-                            .border(0.75.dp, rimBrush, CircleShape)
-                            .pressable {
-                                haptic(view)
-                                hubTab = 1
-                                expanded = true
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (timerActive) {
-                            val frac = (SystemState.timerRemainSec.toFloat() / SystemState.timerTotalSec.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            TimerRingGlyph(frac, 18.dp)
-                        } else {
-                            TorchIcon(BatteryYellow)
-                        }
-                    }
-                }
+                CapsuleChambers(
+                    vertical = sideAnchored,
+                    camLedOn = camLedOn,
+                    micLedOn = micLedOn,
+                    activeFlash = activeFlash,
+                    glowVis = rawLight,
+                    mediaPlaying = media?.playing == true,
+                    mediaColor = Color(media?.accentArgb ?: 0xFF30D158.toInt()),
+                )
             }
         }
     }
 }
 
-private fun openFlashTarget(ctx: Context, f: Flash?) {
-    if (f == null) return
-    if (f.intent != null) {
-        if (runCatching { f.intent.send() }.isSuccess) return
-    }
-    if (f.pkg.isNotBlank()) launchPackage(ctx, f.pkg)
-}
-
-private fun launchPackage(ctx: Context, pkg: String) {
-    if (pkg.isBlank()) return
-    runCatching {
-        ctx.packageManager.getLaunchIntentForPackage(pkg)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ?.let(ctx::startActivity)
-    }
-}
-
-private fun fmtSec(sec: Int): String = "%d:%02d".format(sec / 60, sec % 60)
-
-@Composable
-private fun IdleAccentDots(hasTuckedActivity: Boolean) {
-    Box(Modifier.fillMaxSize()) {
-        if (hasTuckedActivity) {
-            Box(
-                Modifier.align(Alignment.CenterEnd).padding(end = 9.dp)
-                    .size(6.dp).clip(CircleShape).background(IosAmber)
-            )
-        }
-    }
-}
-
-// ------------------------------------------------------------------ Compact Wings (Camera-Safe)
-/** Lays out Left Wing + 34dp physical camera keep-out gap + Right Wing. */
-@Composable
-private fun CompactWings(
-    left: @Composable () -> Unit,
-    right: @Composable () -> Unit,
+private fun performIdleTap(
+    ctx: Context,
+    onGlobalAction: (Int) -> Unit,
+    pulse: (Int, Int) -> Unit,
 ) {
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { left() }
-            Spacer(Modifier.width(CameraClearance))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { right() }
+    when (Prefs.islandTapAction) {
+        0 -> SystemState.toggleTorch(ctx)
+        1 -> SystemState.cycleRinger(ctx)
+        2 -> { pulse(Prefs.accent, 900); onGlobalAction(NavAction.NOTIFS) }
+        3 -> onGlobalAction(NavAction.LOCK)
+        else -> pulse(Prefs.accent, 1100)
+    }
+}
+
+private fun openNotification(ctx: Context, f: Flash) {
+    if (f.intent != null && runCatching { f.intent.send() }.isSuccess) return
+    if (f.pkg.isNotBlank()) {
+        runCatching {
+            ctx.packageManager.getLaunchIntentForPackage(f.pkg)
+                ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?.let(ctx::startActivity)
         }
     }
 }
 
+/**
+ * Splits the sleek black capsule into:
+ *  - Chamber 1 (Left / Top): ultra-subtle micro app badge during glow OR tiny 4-bar waveform during music
+ *  - Center (32dp): completely clear for the physical punch-hole camera lens
+ *  - Chamber 2 (Right / Bottom): realistic hardware-style Green Camera LED & Orange Microphone LED
+ */
 @Composable
-private fun CompactMedia(m: MediaInfo, vertical: Boolean) {
-    val waveColor = Color(m.accentArgb)
-    if (vertical) {
-        Column(
-            Modifier.fillMaxSize().padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Art(m.art, 23.dp, 7.dp)
-            Spacer(Modifier.height(CameraClearance))
-            Waveform(waveColor, m.playing)
-        }
-    } else {
-        CompactWings(
-            left = { Art(m.art, 23.dp, 7.dp) },
-            right = { Waveform(waveColor, m.playing) }
-        )
-    }
-}
+private fun CapsuleChambers(
+    vertical: Boolean,
+    camLedOn: Boolean,
+    micLedOn: Boolean,
+    activeFlash: Flash?,
+    glowVis: Float,
+    mediaPlaying: Boolean,
+    mediaColor: Color,
+) {
+    val camAlpha by animateFloatAsState(if (camLedOn) 1f else 0f, tween(280), label = "camLed")
+    val micAlpha by animateFloatAsState(if (micLedOn) 1f else 0f, tween(280), label = "micLed")
 
-@Composable
-private fun CompactTimer(vertical: Boolean) {
-    val frac = if (SystemState.timerTotalSec > 0)
-        (SystemState.timerRemainSec.toFloat() / SystemState.timerTotalSec).coerceIn(0f, 1f) else 0f
-    if (vertical) {
-        Column(
-            Modifier.fillMaxSize().padding(vertical = 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            TimerRingGlyph(frac, 18.dp)
-            Spacer(Modifier.height(CameraClearance))
-            Txt(fmtSec(SystemState.timerRemainSec), 10.5f, IosAmber, FontWeight.Bold, maxLines = 1)
-        }
-    } else {
-        CompactWings(
-            left = { TimerRingGlyph(frac, 19.dp) },
-            right = { Txt(fmtSec(SystemState.timerRemainSec), 13.5f, IosAmber, FontWeight.SemiBold, maxLines = 1) }
-        )
-    }
-}
-
-@Composable
-private fun TimerRingGlyph(frac: Float, size: Dp) = Canvas(Modifier.size(size)) {
-    val sw = 2.4.dp.toPx()
-    drawArc(IosAmber.copy(alpha = 0.28f), 0f, 360f, false, Offset(sw / 2, sw / 2), Size(this.size.width - sw, this.size.height - sw), style = Stroke(sw))
-    drawArc(IosAmber, -90f, 360f * frac, false, Offset(sw / 2, sw / 2), Size(this.size.width - sw, this.size.height - sw), style = Stroke(sw, cap = StrokeCap.Round))
-}
-
-@Composable
-private fun CompactTorch(vertical: Boolean, onToggle: () -> Unit) {
-    if (vertical) {
-        Column(
-            Modifier.fillMaxSize().padding(vertical = 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            TorchIcon(BatteryYellow)
-            Spacer(Modifier.height(CameraClearance))
-            Box(Modifier.size(8.dp).clip(CircleShape).background(BatteryYellow))
-        }
-    } else {
-        CompactWings(
-            left = { TorchIcon(BatteryYellow) },
-            right = {
-                Box(
-                    Modifier.clip(CircleShape).background(BatteryYellow.copy(alpha = 0.22f))
-                        .pressable(onClick = onToggle).padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Txt(tr("ON", "مضئ"), 10.5f, BatteryYellow, FontWeight.Bold)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun CompactCharging() = CompactWings(
-    left = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BoltIcon(IosGreen)
-            Spacer(Modifier.width(5.dp))
-            Txt(tr("Charging", "يشحن"), 12.5f, Color.White, FontWeight.Medium, maxLines = 1)
-        }
-    },
-    right = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt("${SystemState.battery}%", 13.5f, IosGreen, FontWeight.SemiBold, maxLines = 1)
-            Spacer(Modifier.width(5.dp))
-            BatteryIcon(SystemState.battery, true, Color.White, false)
-        }
-    }
-)
-
-@Composable
-private fun CompactRinger(f: Flash) {
-    val (badgeCol, isSilent, isFocus) = when (f.extra) {
-        0 -> Triple(BatteryRed, true, false)
-        1 -> Triple(IosAmber, true, false)
-        3 -> Triple(IosIndigo, false, true)
-        else -> Triple(IosGreen, false, false)
-    }
-    CompactWings(
-        left = {
-            Box(
-                Modifier.height(22.dp).clip(CircleShape).background(badgeCol).padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    isFocus -> MoonIcon(Color.White)
-                    isSilent -> BellSlashIcon(Color.White)
-                    else -> BellIcon(Color.White)
-                }
-            }
-        },
-        right = {
-            Txt(f.title, 13f, if (f.extra == 0) BatteryRed else Color.White, FontWeight.SemiBold, maxLines = 1)
-        }
+    // Gentle living hardware LED breath (0.88 .. 1.0)
+    val inf = rememberInfiniteTransition(label = "ledBreath")
+    val ledPulse by inf.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "lp"
     )
-}
 
-@Composable
-private fun CompactHeadset(f: Flash) = CompactWings(
-    left = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            HeadsetIcon(IosGreen)
-            Spacer(Modifier.width(6.dp))
-            Txt(f.title, 12f, Color.White, FontWeight.SemiBold, maxLines = 1)
-        }
-    },
-    right = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt("${SystemState.battery}%", 12f, IosGreen, FontWeight.SemiBold)
-            Spacer(Modifier.width(4.dp))
-            BatteryIcon(SystemState.battery, false, IosGreen, false)
-        }
+    val notifGlyph = remember(activeFlash) {
+        if (activeFlash?.kind == Flash.NOTIF) {
+            runCatching { (activeFlash.appBadge ?: activeFlash.icon)?.toBitmap(48, 48)?.asImageBitmap() }.getOrNull()
+        } else null
     }
-)
 
-@Composable
-private fun CompactTimerDone(onDismiss: () -> Unit) = CompactWings(
-    left = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TimerRingGlyph(1f, 20.dp)
-            Spacer(Modifier.width(6.dp))
-            Txt(tr("Timer", "المؤقت"), 13f, IosAmber, FontWeight.Bold, maxLines = 1)
-        }
-    },
-    right = {
-        Box(
-            Modifier.clip(CircleShape).background(IosAmber)
-                .pressable(onClick = onDismiss).padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            Txt(tr("Done", "انتهى"), 12f, Color.Black, FontWeight.Bold)
-        }
-    }
-)
-
-@Composable
-private fun NotifContent(f: Flash, anchor: Int) {
-    val icon = remember(f) { runCatching { f.icon?.toBitmap(112, 112)?.asImageBitmap() }.getOrNull() }
-    val badge = remember(f) { runCatching { f.appBadge?.toBitmap(56, 56)?.asImageBitmap() }.getOrNull() }
-    val topPad = if (anchor == IslandAnchor.TOP) 24.dp else 10.dp
-    val startPad = if (anchor == IslandAnchor.LEFT) 28.dp else 14.dp
-    val endPad = if (anchor == IslandAnchor.RIGHT) 28.dp else 14.dp
-
-    Row(
-        Modifier.fillMaxSize().padding(top = topPad, bottom = 10.dp, start = startPad, end = endPad),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.size(44.dp)) {
-            if (icon != null) {
-                Image(
-                    icon, null,
-                    Modifier.fillMaxSize().clip(if (badge != null) CircleShape else Squircle),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Box(Modifier.fillMaxSize().clip(Squircle).background(Accent), Alignment.Center) { BellIcon(Color.White) }
-            }
-            if (badge != null) {
-                Image(
-                    badge, null,
-                    Modifier.align(Alignment.BottomEnd).offset(2.dp, 2.dp)
-                        .size(18.dp).clip(CircleShape).border(1.5.dp, Color.Black, CircleShape)
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt(f.title, 15f, Color.White, FontWeight.SemiBold, Modifier.weight(1f), maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Txt(tr("now", "الآن"), 11.5f, Color(0x88FFFFFF))
-            }
-            if (f.text.isNotBlank()) Txt(f.text, 13.5f, Color(0xCCFFFFFF), maxLines = 1)
-        }
-    }
-}
-
-// ------------------------------------------------------------------ Expanded Interactive Hub (Camera-Safe)
-@Composable
-private fun ExpandedHub(
-    anchor: Int,
-    media: MediaInfo?,
-    activeTab: Int,
-    onSwitchTab: (Int) -> Unit,
-    showTimerChips: Boolean,
-    onToggleTimerChips: () -> Unit,
-    onCollapse: () -> Unit,
-    onGlobalAction: (Int) -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    // Keep content clear of the physical punch-hole camera on whichever edge it sits
-    val topClear = if (anchor == IslandAnchor.TOP) 28.dp else 12.dp
-    val bottomClear = if (anchor == IslandAnchor.BOTTOM) 24.dp else 6.dp
-    val leftClear = if (anchor == IslandAnchor.LEFT) 28.dp else 18.dp
-    val rightClear = if (anchor == IslandAnchor.RIGHT) 28.dp else 18.dp
-
-    Column(
-        Modifier.fillMaxSize().padding(top = topClear, bottom = bottomClear, start = leftClear, end = rightClear)
-    ) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (activeTab == 0 && media != null) {
-                BigMedia(
-                    m = media,
-                    onSwitchControls = { onSwitchTab(1) },
-                    onCollapse = onCollapse,
-                )
-            } else {
-                ControlHub(
-                    hasMedia = media != null,
-                    onSwitchMedia = { onSwitchTab(0) },
-                    showTimerChips = showTimerChips,
-                    onToggleTimerChips = onToggleTimerChips,
-                    onCollapse = onCollapse,
-                    onGlobalAction = onGlobalAction,
-                    onOpenSettings = onOpenSettings,
-                )
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (media != null) {
-                repeat(2) { idx ->
-                    Box(
-                        Modifier.padding(horizontal = 3.dp)
-                            .size(if (activeTab == idx) 16.dp else 6.dp, 4.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = if (activeTab == idx) 0.78f else 0.25f))
-                            .pressable { onSwitchTab(idx) }
+    val leftContent: @Composable () -> Unit = {
+        if (Prefs.islandMicroGlyph) {
+            when {
+                notifGlyph != null && glowVis > 0.08f -> {
+                    Image(
+                        notifGlyph,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp).alpha(glowVis.coerceIn(0f, 1f)).clip(CircleShape),
+                        contentScale = ContentScale.Crop
                     )
                 }
+                mediaPlaying -> {
+                    MicroWaveform(mediaColor)
+                }
+            }
+        }
+    }
+
+    val rightLeds: @Composable () -> Unit = {
+        if (camAlpha > 0.01f || micAlpha > 0.01f) {
+            val ledDp = Prefs.islandLedSize.dp
+            if (vertical) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (camAlpha > 0.01f) {
+                        PrivacyLedLamp(LedCameraGreen, LedCameraCore, ledDp, camAlpha * ledPulse)
+                    }
+                    if (micAlpha > 0.01f) {
+                        val s = if (camAlpha > 0.01f) (ledDp * 0.82f).coerceAtLeast(4.dp) else ledDp
+                        PrivacyLedLamp(LedMicOrange, LedMicCore, s, micAlpha * ledPulse)
+                    }
+                }
             } else {
-                Box(
-                    Modifier.size(34.dp, 4.dp).clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f))
-                        .pressable(onClick = onCollapse)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (camAlpha > 0.01f) {
+                        PrivacyLedLamp(LedCameraGreen, LedCameraCore, ledDp, camAlpha * ledPulse)
+                    }
+                    if (micAlpha > 0.01f) {
+                        val s = if (camAlpha > 0.01f) (ledDp * 0.82f).coerceAtLeast(4.dp) else ledDp
+                        PrivacyLedLamp(LedMicOrange, LedMicCore, s, micAlpha * ledPulse)
+                    }
+                }
             }
         }
     }
-}
 
-@Composable
-private fun ControlHub(
-    hasMedia: Boolean,
-    onSwitchMedia: () -> Unit,
-    showTimerChips: Boolean,
-    onToggleTimerChips: () -> Unit,
-    onCollapse: () -> Unit,
-    onGlobalAction: (Int) -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    val view = LocalView.current
-    val now = rememberNow()
-    val timerActive = SystemState.timerTotalSec > 0
-
-    Column(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Txt(timeText(now), 24f, Color.White, FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Txt(
-                        SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(now)),
-                        12f,
-                        Color(0x99FFFFFF),
-                        modifier = Modifier.padding(bottom = 3.dp),
-                        maxLines = 1
-                    )
-                }
-            }
-            if (hasMedia) {
-                Box(
-                    Modifier.height(28.dp).clip(CircleShape).background(IosGreen.copy(alpha = 0.22f))
-                        .pressable(onClick = onSwitchMedia).padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) { Txt("♫", 13f, IosGreen, FontWeight.Bold) }
-                Spacer(Modifier.width(6.dp))
-            }
-            Row(
-                Modifier.height(28.dp).clip(CircleShape).background(Color(0x1FFFFFFF)).padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Txt("${SystemState.battery}%", 12f, if (SystemState.charging) IosGreen else Color.White, FontWeight.SemiBold)
-                Spacer(Modifier.width(5.dp))
-                BatteryIcon(SystemState.battery, SystemState.charging, Color.White, false)
-            }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                Modifier.size(28.dp).clip(CircleShape).background(Color(0x24FFFFFF)).pressable(onClick = onOpenSettings),
-                contentAlignment = Alignment.Center
-            ) { Txt("⚙", 14f, Color.White) }
-            Spacer(Modifier.width(6.dp))
-            Box(
-                Modifier.size(28.dp).clip(CircleShape).background(Color(0x24FFFFFF)).pressable(onClick = onCollapse),
-                contentAlignment = Alignment.Center
-            ) { Txt("⌃", 14f, Color(0xCCFFFFFF), FontWeight.Bold) }
-        }
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    if (vertical) {
+        Column(
+            Modifier.fillMaxSize().padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val torch = SystemState.torchOn
-            QuickPill(
-                modifier = Modifier.weight(1f),
-                active = torch,
-                activeColor = BatteryYellow,
-                label = tr("Torch", "الكشاف"),
-                onClick = { haptic(view); SystemState.toggleTorch(ctx) }
-            ) { TorchIcon(if (torch) Color.Black else Color.White) }
-
-            val rm = SystemState.ringerMode
-            val ringerLabel = when (rm) {
-                AudioManager.RINGER_MODE_SILENT -> tr("Silent", "صامت")
-                AudioManager.RINGER_MODE_VIBRATE -> tr("Vibrate", "اهتزاز")
-                else -> tr("Ring", "رنين")
-            }
-            val ringerActive = rm != AudioManager.RINGER_MODE_NORMAL
-            QuickPill(
-                modifier = Modifier.weight(1f),
-                active = ringerActive,
-                activeColor = if (rm == AudioManager.RINGER_MODE_SILENT) BatteryRed else IosAmber,
-                label = ringerLabel,
-                onClick = { haptic(view); SystemState.cycleRinger(ctx) }
-            ) {
-                if (ringerActive) BellSlashIcon(Color.White) else BellIcon(Color.White)
-            }
-
-            QuickPill(
-                modifier = Modifier.weight(1f),
-                active = timerActive || showTimerChips,
-                activeColor = IosAmber,
-                label = if (timerActive) fmtSec(SystemState.timerRemainSec) else tr("Timer", "مؤقت"),
-                onClick = {
-                    if (timerActive) { haptic(view); SystemState.togglePauseTimer(ctx) }
-                    else onToggleTimerChips()
-                },
-                onLongClick = if (timerActive) ({ SystemState.cancelTimer() }) else null
-            ) {
-                TimerRingGlyph(
-                    if (timerActive) SystemState.timerRemainSec.toFloat() / SystemState.timerTotalSec.coerceAtLeast(1) else 0.75f,
-                    16.dp
-                )
-            }
-
-            QuickPill(
-                modifier = Modifier.weight(1f),
-                active = false,
-                activeColor = Accent,
-                label = tr("Lock", "قفل"),
-                onClick = { haptic(view); onGlobalAction(NavAction.LOCK) },
-                onLongClick = { onGlobalAction(NavAction.QUICK) }
-            ) { LockGlyph(Color.White) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { leftContent() }
+            Spacer(Modifier.height(32.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLeds() }
         }
-
-        if (showTimerChips || timerActive) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (timerActive) {
-                    Box(
-                        Modifier.weight(1f).height(30.dp).clip(CircleShape)
-                            .background(IosAmber.copy(alpha = 0.22f))
-                            .pressable { haptic(view); SystemState.togglePauseTimer(ctx) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Txt(
-                            if (SystemState.timerRunning) tr("Pause  ${fmtSec(SystemState.timerRemainSec)}", "إيقاف مؤقت  ${fmtSec(SystemState.timerRemainSec)}")
-                            else tr("Resume  ${fmtSec(SystemState.timerRemainSec)}", "استئناف  ${fmtSec(SystemState.timerRemainSec)}"),
-                            12.5f, IosAmber, FontWeight.SemiBold
-                        )
-                    }
-                    Box(
-                        Modifier.height(30.dp).clip(CircleShape).background(BatteryRed.copy(alpha = 0.24f))
-                            .pressable { haptic(view); SystemState.cancelTimer() }.padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) { Txt(tr("Cancel", "إلغاء"), 12.5f, BatteryRed, FontWeight.SemiBold) }
-                } else {
-                    listOf(1 to "1m", 3 to "3m", 5 to "5m", 10 to "10m", 15 to "15m").forEach { (mins, lbl) ->
-                        Box(
-                            Modifier.weight(1f).height(28.dp).clip(CircleShape)
-                                .background(Color(0x24FFFFFF))
-                                .pressable { haptic(view); SystemState.startTimer(ctx, mins * 60) },
-                            contentAlignment = Alignment.Center
-                        ) { Txt(lbl, 12.5f, IosAmber, FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickPill(
-    modifier: Modifier,
-    active: Boolean,
-    activeColor: Color,
-    label: String,
-    onLongClick: (() -> Unit)? = null,
-    onClick: () -> Unit,
-    icon: @Composable () -> Unit,
-) {
-    val bg = when {
-        active && activeColor == BatteryYellow -> BatteryYellow
-        active -> activeColor.copy(alpha = 0.88f)
-        else -> Color(0x22FFFFFF)
-    }
-    val fg = if (active && activeColor == BatteryYellow) Color.Black else Color.White
-    Column(
-        modifier.height(56.dp).clip(RoundedCornerShape(18.dp)).background(bg)
-            .pressable(onLongClick = onLongClick, onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        icon()
-        Txt(label, 11f, fg, FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun LockGlyph(color: Color) = Canvas(Modifier.size(13.dp, 15.dp)) {
-    val w = size.width; val h = size.height
-    val sw = 1.7.dp.toPx()
-    drawArc(color, 180f, 180f, false, Offset(w * 0.22f, sw / 2), Size(w * 0.56f, h * 0.52f), style = Stroke(sw))
-    drawRoundRect(color, Offset(w * 0.1f, h * 0.42f), Size(w * 0.8f, h * 0.56f), CornerRadius(3.dp.toPx()))
-}
-
-// ------------------------------------------------------------------ Interactive Media Player
-@Composable
-private fun BigMedia(
-    m: MediaInfo,
-    onSwitchControls: () -> Unit,
-    onCollapse: () -> Unit,
-) {
-    val ctx = LocalContext.current
-    val view = LocalView.current
-    val tc = m.controller?.transportControls
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubFrac by remember { mutableFloatStateOf(0f) }
-
-    val playback by produceState(Triple(0f, 0L, 0L), m) {
-        while (true) {
-            val st = runCatching { m.controller?.playbackState }.getOrNull()
-            val dur = runCatching { m.controller?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) }.getOrNull()?.coerceAtLeast(0L) ?: 0L
-            if (st != null && dur > 0) {
-                val pos = (st.position + if (st.state == PlaybackState.STATE_PLAYING)
-                    ((SystemClock.elapsedRealtime() - st.lastPositionUpdateTime) * st.playbackSpeed).toLong() else 0L)
-                    .coerceIn(0L, dur)
-                value = Triple((pos.toFloat() / dur).coerceIn(0f, 1f), pos / 1000L, (dur - pos) / 1000L)
-            }
-            delay(400L)
-        }
-    }
-    val progress = if (scrubbing) scrubFrac else playback.first
-    val durMs = runCatching { m.controller?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) }.getOrNull()?.coerceAtLeast(0L) ?: 0L
-
-    Column(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.pressable { haptic(view); onCollapse(); launchPackage(ctx, m.pkg) }) {
-                Art(m.art, 50.dp, 12.dp)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(
-                Modifier.weight(1f).pressable { haptic(view); onCollapse(); launchPackage(ctx, m.pkg) }
-            ) {
-                Txt(m.title, 15.5f, Color.White, FontWeight.SemiBold, maxLines = 1)
-                Txt(m.artist, 13f, Color(0x99FFFFFF), maxLines = 1)
-            }
-            Spacer(Modifier.width(8.dp))
-            Waveform(Color(m.accentArgb), m.playing)
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier.size(28.dp).clip(CircleShape).background(Color(0x22FFFFFF)).pressable(onClick = onSwitchControls),
-                contentAlignment = Alignment.Center
-            ) { Txt("⊞", 13f, Color.White) }
-        }
-
-        var barW by remember { mutableFloatStateOf(1f) }
+    } else {
         Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Txt(fmtSec(playback.second.toInt()), 11f, Color(0x88FFFFFF), FontWeight.Medium)
-            Box(
-                Modifier.weight(1f).height(20.dp)
-                    .onGloballyPositioned { barW = it.size.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(durMs) {
-                        if (durMs > 0L) {
-                            detectTapGestures { o ->
-                                val f = (o.x / barW).coerceIn(0f, 1f)
-                                haptic(view)
-                                runCatching { tc?.seekTo((f * durMs).toLong()) }
-                            }
-                        }
-                    }
-                    .pointerInput(durMs) {
-                        if (durMs > 0L) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { o -> scrubbing = true; scrubFrac = (o.x / barW).coerceIn(0f, 1f) },
-                                onDragEnd = {
-                                    haptic(view)
-                                    runCatching { tc?.seekTo((scrubFrac * durMs).toLong()) }
-                                    scrubbing = false
-                                },
-                                onDragCancel = { scrubbing = false },
-                                onHorizontalDrag = { ch, _ ->
-                                    ch.consume()
-                                    scrubFrac = (ch.position.x / barW).coerceIn(0f, 1f)
-                                }
-                            )
-                        }
-                    },
-                contentAlignment = Alignment.CenterStart
-            ) {
-                val trackH = if (scrubbing) 8.dp else 5.dp
-                Box(Modifier.fillMaxWidth().height(trackH).clip(CircleShape).background(Color(0x33FFFFFF))) {
-                    Box(Modifier.fillMaxWidth(progress).fillMaxHeight().clip(CircleShape).background(Color.White))
-                }
-            }
-            Txt("-${fmtSec(playback.third.toInt())}", 11f, Color(0x88FFFFFF), FontWeight.Medium)
-        }
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier.fillMaxSize().padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            MediaBtn(0) { haptic(view); runCatching { tc?.skipToPrevious() } }
-            MediaBtn(if (m.playing) 1 else 2) { haptic(view); runCatching { if (m.playing) tc?.pause() else tc?.play() } }
-            MediaBtn(3) { haptic(view); runCatching { tc?.skipToNext() } }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { leftContent() }
+            Spacer(Modifier.width(32.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLeds() }
         }
     }
 }
 
-/** 0 previous, 1 pause, 2 play, 3 next – drawn like SF Symbols. */
+/** Realistic physical jewel indicator LED with soft inner Gaussian halo + saturated body + specular lens core. */
 @Composable
-private fun MediaBtn(kind: Int, onClick: () -> Unit) = Box(
-    Modifier.size(40.dp).pressable(onClick = onClick), contentAlignment = Alignment.Center
+fun PrivacyLedLamp(
+    color: Color,
+    coreColor: Color,
+    diameter: Dp,
+    alpha: Float,
 ) {
-    Canvas(Modifier.size(if (kind == 1 || kind == 2) 24.dp else 28.dp, 20.dp)) {
-        val w = size.width; val hh = size.height
-        fun tri(x: Float, tw: Float, right: Boolean) = drawPath(Path().apply {
-            if (right) { moveTo(x, 0f); lineTo(x + tw, hh / 2); lineTo(x, hh) }
-            else { moveTo(x + tw, 0f); lineTo(x, hh / 2); lineTo(x + tw, hh) }
-            close()
-        }, Color.White)
-        when (kind) {
-            0 -> { tri(0f, w / 2, false); tri(w / 2, w / 2, false) }
-            3 -> { tri(0f, w / 2, true); tri(w / 2, w / 2, true) }
-            2 -> tri(w * 0.1f, w * 0.8f, true)
-            else -> {
-                drawRoundRect(Color.White, Offset(w * 0.15f, 0f), Size(w * 0.24f, hh), CornerRadius(3f))
-                drawRoundRect(Color.White, Offset(w * 0.61f, 0f), Size(w * 0.24f, hh), CornerRadius(3f))
+    val boxSize = diameter + 8.dp
+    Canvas(Modifier.size(boxSize)) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val rad = diameter.toPx() / 2f
+        val a = alpha.coerceIn(0f, 1f)
+
+        // 1. Soft inner optical glow pool inside the dark glass capsule
+        drawIntoCanvas { canvas ->
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color.copy(alpha = (0.62f * a).coerceIn(0f, 1f)).toArgb()
+                maskFilter = BlurMaskFilter((rad * 1.5f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
             }
+            canvas.nativeCanvas.drawCircle(cx, cy, rad * 1.25f, paint)
         }
-    }
-}
 
-@Composable
-private fun Art(art: Bitmap?, s: Dp, r: Dp) {
-    val img = remember(art) { art?.asImageBitmap() }
-    if (img != null) Image(img, null, Modifier.size(s).clip(RoundedCornerShape(r)), contentScale = ContentScale.Crop)
-    else Box(Modifier.size(s).clip(RoundedCornerShape(r)).background(Color(0xFF2C2C2E)))
-}
+        // 2. Crisp saturated LED emitter body
+        drawCircle(
+            color = color.copy(alpha = a),
+            radius = rad,
+            center = Offset(cx, cy)
+        )
 
-@Composable
-private fun Waveform(color: Color, playing: Boolean) {
-    val t = rememberInfiniteTransition(label = "wave")
-    val bars = (0 until 5).map { i ->
-        t.animateFloat(
-            0.22f,
-            1f,
-            infiniteRepeatable(tween(290 + (i * 73) % 190), RepeatMode.Reverse),
-            label = "b$i"
+        // 3. Subtle specular jewel core reflection
+        drawCircle(
+            color = coreColor.copy(alpha = (0.85f * a).coerceIn(0f, 1f)),
+            radius = rad * 0.36f,
+            center = Offset(cx - rad * 0.20f, cy - rad * 0.20f)
         )
     }
-    Canvas(Modifier.size(21.dp, 15.dp)) {
-        val bw = size.width / 9f
-        val profile = floatArrayOf(0.55f, 0.90f, 1.0f, 0.82f, 0.60f)
+}
+
+@Composable
+private fun MicroWaveform(color: Color) {
+    val t = rememberInfiniteTransition(label = "mwave")
+    val bars = (0 until 4).map { i ->
+        t.animateFloat(
+            0.25f,
+            1f,
+            infiniteRepeatable(tween(310 + (i * 83) % 180), RepeatMode.Reverse),
+            label = "mb$i"
+        )
+    }
+    Canvas(Modifier.size(14.dp, 11.dp)) {
+        val bw = size.width / 7f
+        val profile = floatArrayOf(0.62f, 1.0f, 0.85f, 0.58f)
         bars.forEachIndexed { i, v ->
-            val amp = if (playing) (v.value * profile[i]).coerceIn(0.18f, 1f) else 0.20f
-            val hh = size.height * amp
-            drawRoundRect(color, Offset(i * bw * 2, (size.height - hh) / 2), Size(bw, hh), CornerRadius(bw / 2))
+            val hh = size.height * (v.value * profile[i]).coerceIn(0.22f, 1f)
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(i * bw * 2f, (size.height - hh) / 2f),
+                size = Size(bw, hh),
+                cornerRadius = CornerRadius(bw / 2f, bw / 2f)
+            )
         }
     }
 }

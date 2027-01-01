@@ -17,6 +17,8 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.media.MediaRecorder
 import android.media.session.MediaController
 import android.net.ConnectivityManager
 import android.net.Network
@@ -69,6 +71,7 @@ data class Flash(
     val intent: PendingIntent? = null,
     val notifKey: String = "",
     val extra: Int = 0,
+    val colorArgb: Int = 0xFF30D158.toInt(),
     val stamp: Long = System.currentTimeMillis(),
 ) {
     companion object {
@@ -78,6 +81,7 @@ data class Flash(
         const val RINGER = 3
         const val HEADSET = 4
         const val TIMER_DONE = 5
+        const val TORCH = 6
     }
 }
 
@@ -98,6 +102,8 @@ object SystemState {
     var dnd by mutableStateOf(false)
     var torchOn by mutableStateOf(false)
     var hasTorch by mutableStateOf(false)
+    var cameraInUse by mutableStateOf(false)     // true whenever any app opens a camera
+    var micInUse by mutableStateOf(false)        // true whenever any app or call uses microphone
     var media by mutableStateOf<MediaInfo?>(null)
     var flash by mutableStateOf<Flash?>(null)
 
@@ -275,7 +281,10 @@ object SystemState {
     fun toggleTorch(ctx: Context) {
         val id = torchCamId ?: return
         val cm = ctx.getSystemService(CameraManager::class.java) ?: return
-        runCatching { cm.setTorchMode(id, !torchOn) }
+        val next = !torchOn
+        if (runCatching { cm.setTorchMode(id, next) }.isSuccess && next) {
+            flash = Flash(Flash.TORCH, "", "Torch", "", null, colorArgb = 0xFFFFE57F.toInt())
+        }
     }
 
     fun cycleRinger(ctx: Context) {
@@ -298,20 +307,43 @@ object SystemState {
         systemDarkTheme = (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         refreshKeyguard(c)
 
-        // Torch / Flashlight
+        // Torch + Real-Time System-Wide Camera In-Use Privacy Monitor (zero permissions)
         runCatching {
             val cm = c.getSystemService(CameraManager::class.java)
-            torchCamId = cm.cameraIdList.firstOrNull { id ->
+            val validCameraIds = cm.cameraIdList.toSet()
+            val openCameras = ConcurrentHashMap.newKeySet<String>()
+
+            fun syncCameraLed() {
+                cameraInUse = openCameras.any { id -> id in validCameraIds && !(torchOn && id == torchCamId) }
+            }
+
+            torchCamId = validCameraIds.firstOrNull { id ->
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             }
             hasTorch = torchCamId != null
             if (hasTorch) {
                 cm.registerTorchCallback(object : CameraManager.TorchCallback() {
                     override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                        if (cameraId == torchCamId) torchOn = enabled
+                        if (cameraId == torchCamId) {
+                            torchOn = enabled
+                            syncCameraLed()
+                        }
                     }
                 }, null)
             }
+
+            cm.registerAvailabilityCallback(c.mainExecutor, object : CameraManager.AvailabilityCallback() {
+                override fun onCameraUnavailable(cameraId: String) {
+                    if (cameraId in validCameraIds) {
+                        openCameras.add(cameraId)
+                        syncCameraLed()
+                    }
+                }
+                override fun onCameraAvailable(cameraId: String) {
+                    openCameras.remove(cameraId)
+                    syncCameraLed()
+                }
+            })
         }
 
         // Battery
@@ -324,7 +356,11 @@ object SystemState {
                 val nowCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     (status == BatteryManager.BATTERY_STATUS_FULL && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
                 if (nowCharging != charging && battReady) {
-                    flash = Flash(if (nowCharging) Flash.CHARGING else Flash.UNPLUGGED, "", "", "", null)
+                    flash = Flash(
+                        if (nowCharging) Flash.CHARGING else Flash.UNPLUGGED,
+                        "", "", "", null,
+                        colorArgb = if (nowCharging) 0xFF30D158.toInt() else 0xFFFF9F0A.toInt()
+                    )
                 }
                 charging = nowCharging
                 battReady = true
@@ -337,6 +373,32 @@ object SystemState {
         val am = c.getSystemService(AudioManager::class.java)
         val nm = c.getSystemService(NotificationManager::class.java)
         val wm = c.getSystemService(WifiManager::class.java)
+
+        // Real-Time System-Wide Microphone In-Use Privacy Monitor (apps + phone/VoIP calls, zero permissions)
+        runCatching {
+            var activeRec = false
+            var activeCall = false
+            fun hasLiveRec(configs: List<AudioRecordingConfiguration>?): Boolean =
+                configs?.any { !it.isClientSilenced && it.clientAudioSource != MediaRecorder.AudioSource.REMOTE_SUBMIX } == true
+            fun isCallMode(m: Int): Boolean =
+                m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION
+
+            activeRec = hasLiveRec(runCatching { am.activeRecordingConfigurations }.getOrNull())
+            activeCall = isCallMode(runCatching { am.mode }.getOrDefault(AudioManager.MODE_NORMAL))
+            micInUse = activeRec || activeCall
+
+            am.registerAudioRecordingCallback(object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                    activeRec = hasLiveRec(configs)
+                    micInUse = activeRec || activeCall
+                }
+            }, null)
+
+            am.addOnModeChangedListener(c.mainExecutor) { mode ->
+                activeCall = isCallMode(mode)
+                micInUse = activeRec || activeCall
+            }
+        }
 
         fun refreshMisc(action: String? = null) {
             refreshKeyguard(c)
@@ -356,15 +418,16 @@ object SystemState {
                     flash = Flash(
                         Flash.RINGER, "",
                         if (dnd) tr("Focus On", "التركيز مفعّل") else tr("Focus Off", "إيقاف التركيز"),
-                        "", null, extra = if (dnd) 3 else 2
+                        "", null, extra = if (dnd) 3 else 2,
+                        colorArgb = if (dnd) 0xFF7D7AFF.toInt() else 0xFF30D158.toInt()
                     )
                 } else if (action == AudioManager.RINGER_MODE_CHANGED_ACTION && ringerMode != prevRinger) {
-                    val (label, code) = when (ringerMode) {
-                        AudioManager.RINGER_MODE_SILENT -> tr("Silent", "صامت") to 0
-                        AudioManager.RINGER_MODE_VIBRATE -> tr("Vibrate", "اهتزاز") to 1
-                        else -> tr("Ring", "رنين") to 2
+                    val (label, code, col) = when (ringerMode) {
+                        AudioManager.RINGER_MODE_SILENT -> Triple(tr("Silent", "صامت"), 0, 0xFFFF453A.toInt())
+                        AudioManager.RINGER_MODE_VIBRATE -> Triple(tr("Vibrate", "اهتزاز"), 1, 0xFFFF9F0A.toInt())
+                        else -> Triple(tr("Ring", "رنين"), 2, 0xFF30D158.toInt())
                     }
-                    flash = Flash(Flash.RINGER, "", label, "", null, extra = code)
+                    flash = Flash(Flash.RINGER, "", label, "", null, extra = code, colorArgb = col)
                 }
             }
             ringerReady = true
@@ -402,7 +465,7 @@ object SystemState {
                     } ?: return
                     val name = dev.productName?.toString()?.takeIf { it.isNotBlank() && it != android.os.Build.MODEL }
                         ?: tr("Headphones", "سماعة الرأس")
-                    flash = Flash(Flash.HEADSET, "", name, tr("Connected", "متصل"), null)
+                    flash = Flash(Flash.HEADSET, "", name, tr("Connected", "متصل"), null, colorArgb = 0xFF64D2FF.toInt())
                 }
             }, null)
         }

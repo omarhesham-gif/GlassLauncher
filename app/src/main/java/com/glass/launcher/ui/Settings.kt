@@ -256,7 +256,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.2 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.3 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -695,15 +695,63 @@ private fun GamesPickerPage() {
 
 @Composable
 private fun IslandPage() {
-    WallpaperStrip(96) {
-        Box(Modifier.fillMaxSize().padding(top = 14.dp), contentAlignment = Alignment.TopCenter) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    WallpaperStrip(132) {
+        Box(Modifier.fillMaxSize().padding(top = 6.dp), contentAlignment = Alignment.TopCenter) {
             DynamicIsland()
         }
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                Triple("WhatsApp", 0xFF25D366.toInt(), Color(0xFF25D366)),
+                Triple("Instagram", 0xFFFF306C.toInt(), Color(0xFFFF306C)),
+                Triple("Telegram", 0xFF2AABEE.toInt(), Color(0xFF2AABEE)),
+            ).forEach { (name, argb, dotCol) ->
+                Row(
+                    Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                        .pressable {
+                            haptic(view)
+                            SystemState.flash = Flash(Flash.NOTIF, "", name, "", null, colorArgb = argb)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(dotCol))
+                    Spacer(Modifier.width(5.dp))
+                    Txt(name, 11f, Color.White, FontWeight.SemiBold)
+                }
+            }
+            Row(
+                Modifier.clip(CircleShape)
+                    .background(if (SystemState.cameraInUse) Color(0xFF30D158).copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.55f))
+                    .pressable { haptic(view); SystemState.cameraInUse = !SystemState.cameraInUse }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF30D158)))
+                Spacer(Modifier.width(5.dp))
+                Txt(tr("Cam LED", "كاميرا"), 11f, Color.White, FontWeight.SemiBold)
+            }
+            Row(
+                Modifier.clip(CircleShape)
+                    .background(if (SystemState.micInUse) Color(0xFFFF9500).copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.55f))
+                    .pressable { haptic(view); SystemState.micInUse = !SystemState.micInUse }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFFF9500)))
+                Spacer(Modifier.width(5.dp))
+                Txt(tr("Mic LED", "مايك"), 11f, Color.White, FontWeight.SemiBold)
+            }
+        }
     }
+
     Section(
         footer = tr(
-            "Tap or swipe down on the island to open quick controls (Flashlight, Silent, Live Timer, Music). Automatically stays locked onto the physical camera hole in both Portrait and Landscape.",
-            "اضغط على الجزيرة أو اسحبها لأسفل لفتح التحكم السريع (الكشاف، الصامت، المؤقت الحي، والموسيقى). تظل مثبتة على موقع الكاميرا الفعلي في الوضعين الرأسي والأفقي."
+            "Elegant minimal capsule: stays sleek without expanding over your apps, emitting a soft diffused light source in each app’s colour that gently fades away.",
+            "تصميم راقي وبسيط: تفضل بحجمها الأنيق بدون ما تكبر وتضايقك، وتعمل تأثير إضاءة منتشر وناعم بلون التطبيق يتلاشى تدريجيًا."
         )
     ) {
         RowSwitch(tr("Dynamic Island", "الجزيرة الديناميكية"), Prefs.islandEnabled) { Prefs.islandEnabled = it }
@@ -711,28 +759,66 @@ private fun IslandPage() {
         RowSwitch(tr("Lock onto camera (Portrait & Landscape)", "تثبيت على الكاميرا (رأسي وأفقي)"), Prefs.islandAutoCutout) { Prefs.islandAutoCutout = it }
         RowSwitch(tr("Hide in Games", "إخفاء في الألعاب"), Prefs.islandHideInGames, last = true) { Prefs.islandHideInGames = it }
     }
+
+    Section(
+        tr("Ambient Light Aura", "تأثير الإضاءة المنتشرة"),
+        tr(
+            "Tap any preview button above (WhatsApp, Instagram, Telegram) to test the diffused glow and fade-out.",
+            "جرّب أزرار المعاينة فوق (WhatsApp, Instagram, Telegram) لمشاهدة انتشار الإضاءة وتلاشيها."
+        )
+    ) {
+        RowSwitch(tr("App-coloured light glow", "إضاءة محيطية بلون التطبيق"), Prefs.islandGlow) { Prefs.islandGlow = it }
+        RowSlider(tr("Light diffusion (spread)", "مدى انتشار الإضاءة"), Prefs.islandGlowSpread, 14f..44f, { "${it.toInt()} dp" }) { Prefs.islandGlowSpread = it }
+        RowSlider(tr("Light intensity", "قوة وسطوع الإضاءة"), Prefs.islandGlowIntensity, 0.30f..1f, { "${(it * 100).toInt()}%" }) { Prefs.islandGlowIntensity = it }
+        RowSlider(tr("Fade-out duration", "مدة تلاشي الإضاءة"), Prefs.islandDuration, 2f..8f, { "%.1f s".format(it) }) { Prefs.islandDuration = it }
+        RowSwitch(tr("Subtle mini icon inside pill", "أيقونة مصغّرة هادئة داخل الجزيرة"), Prefs.islandMicroGlyph, last = true) { Prefs.islandMicroGlyph = it }
+    }
+
+    Section(
+        tr("Camera & Microphone Lamp", "لمبة الكاميرا والمايك"),
+        tr(
+            "Lights up a tiny hardware-style green lamp inside the island whenever any app uses the camera, and an orange lamp whenever the microphone is active.",
+            "تنوّر لمبة صغيرة خضراء داخل الجزيرة تلقائيًا وقت استخدام الكاميرا، ولمبة برتقالية وقت استخدام المايك."
+        )
+    ) {
+        RowSwitch(tr("Green lamp for Camera", "لمبة خضراء عند استخدام الكاميرا"), Prefs.islandCamLed) { Prefs.islandCamLed = it }
+        RowSwitch(tr("Orange lamp for Microphone", "لمبة برتقالية عند استخدام المايك"), Prefs.islandMicLed) { Prefs.islandMicLed = it }
+        RowSlider(tr("Lamp size", "حجم اللمبة"), Prefs.islandLedSize, 4f..9f, { "%.1f dp".format(it) }, last = true) { Prefs.islandLedSize = it }
+    }
+
+    Section(
+        tr("Sleek Touch Actions", "التفاعل باللمس"),
+        tr(
+            "Tap while glowing opens the notification. During music: tap = Play/Pause, swipe left/right = Previous/Next. Long-press opens these settings.",
+            "الضغط وقت الإضاءة يفتح الإشعار فورًا. وقت الموسيقى: ضغطة = تشغيل/إيقاف، وسحب يمين/يسار = تغيير الأغنية. الضغط المطوّل يفتح الإعدادات."
+        )
+    ) {
+        RowSeg(
+            tr("Tap when idle", "الضغط في وضع الخمول"),
+            listOf(tr("Torch", "الكشاف"), tr("Silent", "الصامت"), tr("Notifs", "إشعارات"), tr("Lock", "قفل"), tr("Glow", "إضاءة")),
+            Prefs.islandTapAction
+        ) { Prefs.islandTapAction = it }
+        RowSeg(
+            tr("Swipe sideways when idle", "السحب الجانبي في الخمول"),
+            listOf(tr("Silent", "الصامت"), tr("Quick", "سريعة"), tr("None", "لا شيء")),
+            Prefs.islandSwipeAction,
+            last = true
+        ) { Prefs.islandSwipeAction = it }
+    }
+
+    Section(tr("Triggered Events", "التنبيهات الضوئية")) {
+        RowSwitch(tr("Notifications", "إشعارات التطبيقات"), Prefs.islandNotifs) { Prefs.islandNotifs = it }
+        RowSwitch(tr("Music micro-equalizer & glow", "موجة الموسيقى والإضاءة"), Prefs.islandMedia) { Prefs.islandMedia = it }
+        RowSwitch(tr("Charging glow", "إضاءة الشحن"), Prefs.islandCharging) { Prefs.islandCharging = it }
+        RowSwitch(tr("Silent / Ring / Focus glow", "إضاءة الصامت والرنين والتركيز"), Prefs.islandRinger) { Prefs.islandRinger = it }
+        RowSwitch(tr("Headphones connected glow", "إضاءة توصيل السماعات"), Prefs.islandHeadset, last = true) { Prefs.islandHeadset = it }
+    }
+
     Section(tr("Size & position", "الحجم والمكان")) {
-        RowSlider(tr("Width", "العرض"), Prefs.islandWidth, 60f..200f, { "${it.toInt()} dp" }) { Prefs.islandWidth = it }
-        RowSlider(tr("Height", "الارتفاع"), Prefs.islandHeight, 24f..48f, { "${it.toInt()} dp" }) { Prefs.islandHeight = it }
+        RowSlider(tr("Width", "العرض"), Prefs.islandWidth, 70f..190f, { "${it.toInt()} dp" }) { Prefs.islandWidth = it }
+        RowSlider(tr("Height", "الارتفاع"), Prefs.islandHeight, 24f..46f, { "${it.toInt()} dp" }) { Prefs.islandHeight = it }
         RowSlider(tr("Horizontal offset", "إزاحة أفقية"), Prefs.islandX, -60f..60f, { "${it.toInt()} dp" }) { Prefs.islandX = it }
         RowSlider(tr("Vertical offset", "إزاحة رأسية"), Prefs.islandY, -20f..40f, { "${it.toInt()} dp" }, last = true) { Prefs.islandY = it }
-    }
-    Section(tr("Live Activities", "الأنشطة التفاعلية")) {
-        RowSwitch(tr("Now playing & seek bar", "مشغّل الموسيقى وشريط التقديم"), Prefs.islandMedia) { Prefs.islandMedia = it }
-        RowSwitch(tr("Charging", "الشحن"), Prefs.islandCharging) { Prefs.islandCharging = it }
-        RowSwitch(tr("Silent / Ring / Focus switch", "تنبيه الصامت والرنين والتركيز"), Prefs.islandRinger) { Prefs.islandRinger = it }
-        RowSwitch(tr("Headphones connected", "توصيل السماعات"), Prefs.islandHeadset) { Prefs.islandHeadset = it }
-        RowSwitch(tr("Notifications", "الإشعارات"), Prefs.islandNotifs) { Prefs.islandNotifs = it }
-        RowSlider(tr("Notification duration", "مدة الإشعار"), Prefs.islandDuration, 2f..10f, { "${it.toInt()} s" }, last = true) { Prefs.islandDuration = it }
-        Divider()
-        Row(
-            Modifier.fillMaxWidth().height(50.dp).pressable {
-                SystemState.flash = Flash(Flash.NOTIF, "", "Glass Launcher", tr("Interactive Dynamic Island is ready ✨", "الجزيرة الديناميكية التفاعلية جاهزة ✨"), null)
-            }.padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Txt(tr("Test notification", "تجربة إشعار"), 16f, Accent)
-        }
     }
 }
 
