@@ -1,5 +1,7 @@
 package com.glass.launcher.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +50,7 @@ import java.util.Locale
 
 val BatteryRed = Color(0xFFFF3B30)
 val BatteryYellow = Color(0xFFFFCC00)
+val InkDark = Color(0xFF121215)
 
 @Composable
 fun rememberNow(): Long {
@@ -67,7 +70,7 @@ fun CellIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(m
     for (i in 0 until 4) {
         val h = size.height * (0.4f + 0.2f * i)
         drawRoundRect(
-            color.copy(alpha = if (i < level) color.alpha else color.alpha * 0.3f),
+            color.copy(alpha = if (i < level) color.alpha else color.alpha * 0.28f),
             Offset(i * (bw + gap), size.height - h), Size(bw, h), CornerRadius(bw * 0.35f)
         )
     }
@@ -89,7 +92,7 @@ fun WifiIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(m
     }
 }
 
-private fun col(c: Color, on: Boolean) = if (on) c else c.copy(alpha = c.alpha * 0.3f)
+private fun col(c: Color, on: Boolean) = if (on) c else c.copy(alpha = c.alpha * 0.28f)
 
 /** iOS battery: thin outline, nub, fill coloured by state, optional % knocked-out inside. */
 @Composable
@@ -106,20 +109,23 @@ fun BatteryIcon(level: Int, charging: Boolean, color: Color, percentInside: Bool
         val bodyW = size.width - nubW - 1.dp.toPx()
         val r = CornerRadius(size.height * 0.32f)
         if (percentInside) {
-            drawRoundRect(color.copy(alpha = 0.38f), Offset.Zero, Size(bodyW, size.height), r)
+            drawRoundRect(color.copy(alpha = 0.34f), Offset.Zero, Size(bodyW, size.height), r)
             drawRoundRect(fill, Offset.Zero, Size(bodyW * (level.coerceIn(4, 100) / 100f), size.height), r)
             val txt = tm.measure("$level", TextStyle(fontSize = 9.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center))
             val o = Offset((bodyW - txt.size.width) / 2, (size.height - txt.size.height) / 2)
-            if (fill == color) drawText(txt, Color.Black, o, blendMode = BlendMode.DstOut)
-            else drawText(txt, Color.White, o)
+            when {
+                fill == color -> drawText(txt, Color.Black, o, blendMode = BlendMode.DstOut)
+                fill == BatteryYellow -> drawText(txt, InkDark, o)
+                else -> drawText(txt, Color.White, o)
+            }
         } else {
             val sw = 1.dp.toPx()
-            drawRoundRect(color.copy(alpha = 0.42f), Offset(sw / 2, sw / 2), Size(bodyW - sw, size.height - sw), r, style = Stroke(sw))
+            drawRoundRect(color.copy(alpha = 0.40f), Offset(sw / 2, sw / 2), Size(bodyW - sw, size.height - sw), r, style = Stroke(sw))
             val pad = 2.dp.toPx()
             drawRoundRect(fill, Offset(pad, pad), Size((bodyW - pad * 2) * level / 100f, size.height - pad * 2), CornerRadius(r.x * 0.6f))
         }
         drawRoundRect(
-            color.copy(alpha = 0.42f), Offset(size.width - nubW, size.height * 0.33f),
+            color.copy(alpha = 0.40f), Offset(size.width - nubW, size.height * 0.33f),
             Size(nubW, size.height * 0.34f), CornerRadius(nubW)
         )
     }
@@ -187,64 +193,114 @@ fun HeadsetIcon(color: Color, modifier: Modifier = Modifier) = Canvas(modifier.s
 }
 
 // ------------------------------------------------------------------ status bar
+private fun isTokenVisible(token: String): Boolean = when (token) {
+    "time" -> Prefs.sbTime
+    "silent" -> Prefs.sbSilent && (SystemState.dnd || SystemState.silent)
+    "cell" -> Prefs.sbCell
+    "wifi" -> Prefs.sbWifi && (SystemState.wifiOn || (SystemState.mobileData && !SystemState.airplane))
+    "battery" -> Prefs.sbBattery
+    else -> false
+}
+
+@Composable
+private fun StatusToken(token: String, now: Long, color: Color, textShadow: Shadow?) {
+    when (token) {
+        "time" -> BasicText(
+            timeText(now),
+            maxLines = 1,
+            style = TextStyle(
+                color = color,
+                fontSize = 16.sp,
+                fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal,
+                letterSpacing = (-0.2).sp,
+                shadow = textShadow
+            )
+        )
+        "silent" -> {
+            if (SystemState.dnd) MoonIcon(color)
+            else if (SystemState.silent) BellSlashIcon(color)
+        }
+        "cell" -> when {
+            SystemState.airplane -> BasicText("✈", style = TextStyle(color = color, fontSize = 13.sp, shadow = textShadow))
+            !SystemState.hasSim -> BasicText(tr("No SIM", "لا شريحة"), maxLines = 1, style = TextStyle(color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
+            else -> CellIcon(SystemState.cellLevel, color)
+        }
+        "wifi" -> {
+            if (SystemState.wifiOn) WifiIcon(SystemState.wifiLevel, color)
+            else if (SystemState.mobileData && !SystemState.airplane) {
+                BasicText("5G", maxLines = 1, style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, shadow = textShadow))
+            }
+        }
+        "battery" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            if (Prefs.sbPercent == 2) {
+                BasicText("${SystemState.battery}%", maxLines = 1, style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
+                Spacer(Modifier.width(4.dp))
+            }
+            BatteryIcon(SystemState.battery, SystemState.charging, color, Prefs.sbPercent == 1)
+            if (SystemState.charging) { Spacer(Modifier.width(1.5.dp)); BoltIcon(IosGreen) }
+        }
+    }
+}
+
 /**
- * iOS status bar. Left: time. Middle: space for the Dynamic Island (in portrait).
- * Right: signal, Wi-Fi, battery. Completely transparent by default with subtle contrast shadow.
+ * Smart iOS Status Bar:
+ * - Smoothly cross-fades between light (white) and dark (ink-black) based on live background luminance.
+ * - Fully customizable Left/Right icon assignment, ordering, wing alignment, spacing, and X/Y offsets.
  */
 @Composable
 fun StatusBar(
     color: Color,
     modifier: Modifier = Modifier,
     height: Float = 48f,
-    centerGapDp: Float = Prefs.islandWidth + 16f,
-    subtleShadow: Boolean = true,
+    centerGapDp: Float = Prefs.islandWidth + Prefs.sbIslandGap,
+    subtleShadow: Boolean = false,
 ) {
     val now = rememberNow()
+    val animColor by animateColorAsState(color, tween(260), label = "sbSmartCol")
     val s = Prefs.sbScale
-    val textShadow = if (subtleShadow && color == Color.White) Shadow(Color(0x66000000), Offset(0f, 1f), 3f) else null
+    val isLightGlyphs = (animColor.red + animColor.green + animColor.blue) > 1.5f
+    val textShadow = if (subtleShadow && isLightGlyphs) Shadow(Color(0x45000000), Offset(0f, 0.8f), 2.5f) else null
+
+    val leftTokens = Prefs.sbLeftItems.filter { isTokenVisible(it) }
+    val rightTokens = Prefs.sbRightItems.filter { it !in Prefs.sbLeftItems && isTokenVisible(it) }
+    val leftAlign = when (Prefs.sbWingAlign) {
+        1 -> Alignment.Start
+        2 -> Alignment.End
+        else -> Alignment.CenterHorizontally
+    }
+    val rightAlign = when (Prefs.sbWingAlign) {
+        1 -> Alignment.End
+        2 -> Alignment.Start
+        else -> Alignment.CenterHorizontally
+    }
+    val gap = Prefs.sbIconSpacing.dp
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
-            modifier.fillMaxWidth().height(height.dp).padding(horizontal = Prefs.sbSidePadding.dp),
+            modifier
+                .fillMaxWidth()
+                .height(height.dp)
+                .padding(horizontal = Prefs.sbSidePadding.dp)
+                .graphicsLayer {
+                    translationX = Prefs.sbOffsetX.dp.toPx()
+                    translationY = Prefs.sbOffsetY.dp.toPx()
+                },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                BasicText(
-                    timeText(now),
-                    style = TextStyle(
-                        color = color,
-                        fontSize = (16f * s).sp,
-                        fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal,
-                        letterSpacing = (-0.2).sp,
-                        shadow = textShadow
-                    )
-                )
+            Row(
+                Modifier.weight(1f).graphicsLayer { scaleX = s; scaleY = s },
+                horizontalArrangement = Arrangement.spacedBy(gap, leftAlign),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                leftTokens.forEach { tok -> StatusToken(tok, now, animColor, textShadow) }
             }
             if (centerGapDp > 0f) Spacer(Modifier.width(centerGapDp.dp))
             Row(
                 Modifier.weight(1f).graphicsLayer { scaleX = s; scaleY = s },
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(gap, rightAlign),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (Prefs.sbSilent && SystemState.dnd) MoonIcon(color)
-                else if (Prefs.sbSilent && SystemState.silent) BellSlashIcon(color)
-                if (Prefs.sbCell) {
-                    when {
-                        SystemState.airplane -> BasicText("✈", style = TextStyle(color = color, fontSize = 13.sp, shadow = textShadow))
-                        !SystemState.hasSim -> BasicText(tr("No SIM", "لا شريحة"), style = TextStyle(color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
-                        else -> CellIcon(SystemState.cellLevel, color)
-                    }
-                }
-                if (Prefs.sbWifi && SystemState.wifiOn) WifiIcon(SystemState.wifiLevel, color)
-                else if (Prefs.sbWifi && SystemState.mobileData && !SystemState.airplane)
-                    BasicText("5G", style = TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, shadow = textShadow))
-                if (Prefs.sbBattery) Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (Prefs.sbPercent == 2) {
-                        BasicText("${SystemState.battery}%", style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    BatteryIcon(SystemState.battery, SystemState.charging, color, Prefs.sbPercent == 1)
-                    if (SystemState.charging) { Spacer(Modifier.width(1.5.dp)); BoltIcon(IosGreen) }
-                }
+                rightTokens.forEach { tok -> StatusToken(tok, now, animColor, textShadow) }
             }
         }
     }

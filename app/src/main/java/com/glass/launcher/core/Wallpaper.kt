@@ -75,7 +75,8 @@ object Wallpaper {
         val res = withContext(Dispatchers.Default) {
             val src: Bitmap = if (idx < 0 && file(c).exists()) decodeCover(file(c).path, w, h)
                 ?: paint(palettes[0], w, h) else paint(palettes[idx.coerceIn(0, palettes.size - 1)], w, h)
-            SystemState.wallpaperDarkTop = topLuminance(src) < 0.6f
+            SystemState.wallpaperRawTopLum = stripMedianLuminance(src, top = true)
+            SystemState.wallpaperRawBottomLum = stripMedianLuminance(src, top = false)
             src to blur(src, blurR, sat)
         }
         sharp = res.first.asImageBitmap()
@@ -97,14 +98,22 @@ object Wallpaper {
         return out
     }
 
-    private fun topLuminance(b: Bitmap): Float {
-        var sum = 0f; var n = 0
-        val hh = (b.height * 0.08f).toInt().coerceAtLeast(1)
-        for (y in 0 until hh step 4) for (x in 0 until b.width step 8) {
-            val p = b.getPixel(x, y)
-            sum += (0.299f * (p shr 16 and 255) + 0.587f * (p shr 8 and 255) + 0.114f * (p and 255)) / 255f; n++
+    private fun stripMedianLuminance(b: Bitmap, top: Boolean): Float {
+        val samples = ArrayList<Float>(64)
+        val band = (b.height * 0.06f).toInt().coerceAtLeast(2)
+        val yRange = if (top) 0 until band else (b.height - band).coerceAtLeast(0) until b.height
+        val stepY = (band / 3).coerceAtLeast(1)
+        val stepX = (b.width / 16).coerceAtLeast(1)
+        for (y in yRange step stepY) {
+            for (x in 0 until b.width step stepX) {
+                val p = b.getPixel(x, y)
+                val lum = (0.2126f * (p shr 16 and 255) + 0.7152f * (p shr 8 and 255) + 0.0722f * (p and 255)) / 255f
+                samples.add(lum)
+            }
         }
-        return if (n == 0) 0f else sum / n
+        if (samples.isEmpty()) return 0f
+        samples.sort()
+        return samples[samples.size / 2]
     }
 
     /** Downscale + 3-pass box blur (≈ gaussian) + saturation boost – cheap and very smooth when scaled up. */

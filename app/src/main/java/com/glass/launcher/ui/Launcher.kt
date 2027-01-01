@@ -101,6 +101,7 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     var menu by remember { mutableStateOf<Pair<AppItem, Rect>?>(null) }
     var spotlight by remember { mutableStateOf(false) }
     var settings by settingsOpen
+    LaunchedEffect(settings) { SystemState.launcherSettingsOpen = settings }
 
     // Wallpaper (debounced so sliders stay smooth)
     LaunchedEffect(Prefs.wallpaper, Prefs.glassBlur, Prefs.glassSaturation) { delay(220); Wallpaper.load(ctx) }
@@ -118,8 +119,8 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     val sbHeight = maxOf(sbInset, islandBottom + 4.dp, 42.dp)
     val fg = when (Prefs.sbColorMode) {
         1 -> Color.White
-        2 -> Color(0xFF111114)
-        else -> if (SystemState.wallpaperDarkTop) Color.White else Color(0xFF111114)
+        2 -> InkDark
+        else -> if (SystemState.wallpaperDarkTop) Color.White else InkDark
     }
 
     val byKey by remember { derivedStateOf { Apps.all.associateBy { it.key } } }

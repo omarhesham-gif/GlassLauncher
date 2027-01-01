@@ -95,7 +95,15 @@ fun SettingsScreen(onClose: () -> Unit) {
         tr("Game Apps", "تطبيقات الألعاب"),
     )
     Box(Modifier.fillMaxSize().background(if (dark) Color.Black else Color(0xFFF2F2F7))) {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Column(Modifier.fillMaxSize().let { if (Prefs.sbEnabled) it else it.statusBarsPadding() }) {
+            if (Prefs.sbEnabled) {
+                val sbCol = when (Prefs.sbColorMode) {
+                    1 -> Color.White
+                    2 -> InkDark
+                    else -> if (dark) Color.White else InkDark
+                }
+                StatusBar(sbCol, height = 44f, subtleShadow = false)
+            }
             Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.pressable {
@@ -248,7 +256,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.0 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.1 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -429,49 +437,230 @@ private fun DockPage() {
 @Composable
 private fun StatusPage(onPickGames: () -> Unit) {
     val ctx = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    Prefs.ensureSbPartition()
+    var previewBg by remember { mutableIntStateOf(0) } // 0 wallpaper, 1 light app, 2 dark app
     val gameCount = remember(Apps.all.size, Prefs.gamePackages) {
         Apps.all.count { SystemState.isGamePackage(ctx, it.pkg) }
     }
-    WallpaperStrip(64) { StatusBar(if (SystemState.wallpaperDarkTop) Color.White else Color.Black, height = 52f) }
+
+    val previewLightBg = when (previewBg) {
+        1 -> true
+        2 -> false
+        else -> !SystemState.wallpaperDarkTop
+    }
+    val previewFg = when (Prefs.sbColorMode) {
+        1 -> Color.White
+        2 -> InkDark
+        else -> if (Prefs.sbOverlayBg != 0) Color.White else if (previewLightBg) InkDark else Color.White
+    }
+
+    // Live Preview with background switcher (Wallpaper / Light App / Dark App)
+    Spacer(Modifier.height(8.dp))
+    Box(
+        Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(22.dp))
+            .background(if (previewBg == 1) Color(0xFFF5F5F7) else Color(0xFF141416))
+    ) {
+        if (previewBg == 0) {
+            Wallpaper.sharp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        }
+        Box(Modifier.fillMaxWidth().height(50.dp)) {
+            StatusBar(previewFg, height = 50f, subtleShadow = Prefs.sbOverlayBg == 0 && previewBg == 0)
+            Box(
+                Modifier.align(Alignment.Center)
+                    .size(Prefs.islandWidth.dp.coerceAtMost(150.dp), Prefs.islandHeight.dp.coerceAtMost(38.dp))
+                    .clip(CircleShape).background(Color.Black)
+            )
+        }
+        Row(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(tr("Wallpaper", "الخلفية"), tr("Light App", "خلفية فاتحة"), tr("Dark App", "خلفية غامقة")).forEachIndexed { idx, lbl ->
+                val sel = previewBg == idx
+                Box(
+                    Modifier.clip(CircleShape)
+                        .background(if (sel) Accent else Color.Black.copy(alpha = 0.42f))
+                        .pressable { haptic(view); previewBg = idx }
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Txt(lbl, 11f, Color.White, FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
     Section(
-        tr("Status bar", "شريط الحالة"),
+        tr("Smart Status Bar", "شريط الحالة الذكي"),
         tr(
-            "Transparent mode draws crisp iOS icons with zero background everywhere in the system and apps, and automatically hides when you launch a game or fullscreen video.",
-            "الوضع الشفاف يعرض أيقونات iOS بدون أي خلفية في النظام وكل التطبيقات، ويختفي تلقائيًا أول ما تفتح أي لعبة أو فيديو بملء الشاشة."
+            "Smart Auto reads the screen brightness behind the status bar in real time: icons turn dark over light apps/pages and white over dark apps/pages, and hide automatically in games.",
+            "الوضع الذكي التلقائي بيتعرف على لون الشاشة ورا الشريط لحظيًا: الأيقونات بتتحول للون الغامق فوق الخلفيات والتطبيقات الفاتحة، وللأبيض فوق الغامقة، وبيختفي تلقائيًا في الألعاب."
         )
     ) {
         RowSwitch(tr("iOS status bar on Home", "شريط iOS في الرئيسية"), Prefs.sbEnabled) { Prefs.sbEnabled = it }
         RowSwitch(tr("Show everywhere in system & apps", "إظهاره في النظام وكل التطبيقات"), Prefs.sbOverlayApps) { Prefs.sbOverlayApps = it }
         RowSeg(
+            tr("Icon colour", "لون الأيقونات"),
+            listOf(tr("Smart Auto", "ذكي تلقائي"), tr("White", "أبيض"), tr("Dark", "غامق")),
+            Prefs.sbColorMode
+        ) { Prefs.sbColorMode = it }
+        RowSeg(
             tr("Background above apps", "الخلفية فوق التطبيقات"),
             listOf(tr("Transparent", "شفاف تماماً"), tr("Black", "أسود"), tr("Glass", "زجاج")),
-            Prefs.sbOverlayBg
-        ) { Prefs.sbOverlayBg = it }
-        RowSeg(
-            tr("Icon colour", "لون الأيقونات"),
-            listOf(tr("Auto", "تلقائي"), tr("White", "أبيض"), tr("Dark", "داكن")),
-            Prefs.sbColorMode,
+            Prefs.sbOverlayBg,
             last = true
-        ) { Prefs.sbColorMode = it }
+        ) { Prefs.sbOverlayBg = it }
     }
-    Section(tr("Games & Fullscreen", "الألعاب وملء الشاشة")) {
-        RowSwitch(tr("Auto-hide in Games", "إخفاء تلقائي عند تشغيل لعبة"), Prefs.sbHideInGames) { Prefs.sbHideInGames = it }
-        RowSwitch(tr("Auto-hide in Fullscreen", "إخفاء في وضع ملء الشاشة"), Prefs.sbHideFullscreen) { Prefs.sbHideFullscreen = it }
-        RowNav(tr("Detected Game apps", "تحديد تطبيقات الألعاب"), Color(0xFF5E5CE6), "$gameCount", last = true, onClick = onPickGames)
+
+    Section(
+        tr("Icon Placement & Order", "مكان وترتيب الأيقونات"),
+        tr(
+            "Move any icon between the Left and Right sides of the Dynamic Island or reorder them freely.",
+            "انقل أي أيقونة أو الساعة بين يسار ويمين الجزيرة الديناميكية أو غيّر ترتيبهم براحتك."
+        )
+    ) {
+        val currentPreset = when {
+            Prefs.sbLeftItems == listOf("time") && Prefs.sbRightItems == listOf("silent", "cell", "wifi", "battery") -> 0
+            Prefs.sbLeftItems == listOf("battery", "wifi", "cell", "silent") && Prefs.sbRightItems == listOf("time") -> 1
+            Prefs.sbLeftItems == listOf("time", "silent") && Prefs.sbRightItems == listOf("cell", "wifi", "battery") -> 2
+            else -> -1
+        }
+        RowSeg(
+            tr("Quick layout preset", "تخطيط جاهز"),
+            listOf(tr("iOS Classic", "الساعة يسار"), tr("iOS Arabic", "الساعة يمين"), tr("Balanced", "متوازن")),
+            currentPreset
+        ) { Prefs.applySbLayoutPreset(it) }
+
+        RowSeg(
+            tr("Horizontal alignment", "محاذاة الأيقونات"),
+            listOf(tr("Centered", "متوسط"), tr("Outer edges", "الأطراف"), tr("Near Island", "قرب الجزيرة")),
+            Prefs.sbWingAlign
+        ) { Prefs.sbWingAlign = it }
+
+        SbSideHeader(tr("Left of Island", "الجانب الأيسر (يسار الجزيرة)"))
+        if (Prefs.sbLeftItems.isEmpty()) {
+            Txt(tr("Empty", "فارغ"), 13.5f, subTextColor(), modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            Divider()
+        } else {
+            Prefs.sbLeftItems.forEachIndexed { idx, tok ->
+                SbTokenOrderRow(
+                    token = tok,
+                    isLeft = true,
+                    canUp = idx > 0,
+                    canDown = idx < Prefs.sbLeftItems.lastIndex,
+                    showDivider = true
+                )
+            }
+        }
+
+        SbSideHeader(tr("Right of Island", "الجانب الأيمن (يمين الجزيرة)"))
+        if (Prefs.sbRightItems.isEmpty()) {
+            Txt(tr("Empty", "فارغ"), 13.5f, subTextColor(), modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+        } else {
+            Prefs.sbRightItems.forEachIndexed { idx, tok ->
+                SbTokenOrderRow(
+                    token = tok,
+                    isLeft = false,
+                    canUp = idx > 0,
+                    canDown = idx < Prefs.sbRightItems.lastIndex,
+                    showDivider = idx < Prefs.sbRightItems.lastIndex
+                )
+            }
+        }
     }
-    Section(tr("Icons", "الأيقونات")) {
+
+    Section(tr("Fine Position & Spacing", "التحكم الدقيق في المكان والمسافات")) {
+        RowSlider(tr("Size", "حجم الأيقونات والساعة"), Prefs.sbScale, 0.8f..1.3f, { "%.2f×".format(it) }) { Prefs.sbScale = it }
+        RowSlider(tr("Screen side margin", "الهامش من حافة الشاشة"), Prefs.sbSidePadding, 4f..50f, { "${it.toInt()} dp" }) { Prefs.sbSidePadding = it }
+        RowSlider(tr("Space around Island", "المسافة حول الجزيرة"), Prefs.sbIslandGap, 0f..44f, { "${it.toInt()} dp" }) { Prefs.sbIslandGap = it }
+        RowSlider(tr("Gap between icons", "المسافة بين الأيقونات"), Prefs.sbIconSpacing, 2f..14f, { "${it.toInt()} dp" }) { Prefs.sbIconSpacing = it }
+        RowSlider(tr("Horizontal shift (X)", "إزاحة أفقية يمين/يسار"), Prefs.sbOffsetX, -24f..24f, { "${it.toInt()} dp" }) { Prefs.sbOffsetX = it }
+        RowSlider(tr("Vertical shift (Y)", "إزاحة رأسية فوق/تحت"), Prefs.sbOffsetY, -12f..14f, { "${it.toInt()} dp" }, last = true) { Prefs.sbOffsetY = it }
+    }
+
+    Section(tr("Show / Hide Icons", "إظهار وإخفاء الأيقونات")) {
+        RowSwitch(tr("Clock", "الساعة"), Prefs.sbTime) { Prefs.sbTime = it }
+        RowSwitch(tr("Bold time", "ساعة بخط عريض"), Prefs.sbBoldTime) { Prefs.sbBoldTime = it }
+        RowSwitch(tr("24-hour time", "نظام 24 ساعة"), Prefs.sb24h) { Prefs.sb24h = it }
         RowSwitch(tr("Cellular signal", "إشارة الشبكة"), Prefs.sbCell) { Prefs.sbCell = it }
         RowSwitch("Wi-Fi", Prefs.sbWifi) { Prefs.sbWifi = it }
         RowSwitch(tr("Battery", "البطارية"), Prefs.sbBattery) { Prefs.sbBattery = it }
         RowSeg(tr("Battery percentage", "نسبة البطارية"), listOf(tr("Hidden", "مخفية"), tr("Inside", "داخل"), tr("Beside", "بجانب")), Prefs.sbPercent) { Prefs.sbPercent = it }
         RowSwitch(tr("Silent / Focus icon", "أيقونة الصامت / التركيز"), Prefs.sbSilent, last = true) { Prefs.sbSilent = it }
     }
-    Section(tr("Clock & layout", "الساعة والتخطيط")) {
-        RowSwitch(tr("Bold time", "ساعة عريضة"), Prefs.sbBoldTime) { Prefs.sbBoldTime = it }
-        RowSwitch(tr("24-hour time", "نظام 24 ساعة"), Prefs.sb24h) { Prefs.sb24h = it }
-        RowSlider(tr("Size", "الحجم"), Prefs.sbScale, 0.8f..1.3f, { "%.2f×".format(it) }) { Prefs.sbScale = it }
-        RowSlider(tr("Side padding", "الهامش الجانبي"), Prefs.sbSidePadding, 0f..50f, { "${it.toInt()} dp" }, last = true) { Prefs.sbSidePadding = it }
+
+    Section(tr("Games & Fullscreen", "الألعاب وملء الشاشة")) {
+        RowSwitch(tr("Auto-hide in Games", "إخفاء تلقائي عند تشغيل لعبة"), Prefs.sbHideInGames) { Prefs.sbHideInGames = it }
+        RowSwitch(tr("Auto-hide in Fullscreen", "إخفاء في وضع ملء الشاشة"), Prefs.sbHideFullscreen) { Prefs.sbHideFullscreen = it }
+        RowNav(tr("Detected Game apps", "تحديد تطبيقات الألعاب"), Color(0xFF5E5CE6), "$gameCount", last = true, onClick = onPickGames)
     }
+}
+
+@Composable
+private fun SbSideHeader(title: String) {
+    Box(
+        Modifier.fillMaxWidth()
+            .background(if (isDark()) Color(0xFF262629) else Color(0xFFEFEFF4))
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Txt(title, 12.5f, subTextColor(), FontWeight.SemiBold)
+    }
+}
+
+private fun sbTokenLabel(token: String): String = when (token) {
+    "time" -> tr("Clock (Time)", "الساعة")
+    "silent" -> tr("Silent / Focus", "الصامت والتركيز")
+    "cell" -> tr("Cellular Signal", "إشارة الشبكة")
+    "wifi" -> tr("Wi-Fi / 5G", "الواي فاي / الداتا")
+    "battery" -> tr("Battery", "البطارية")
+    else -> token
+}
+
+@Composable
+private fun SbTokenOrderRow(
+    token: String,
+    isLeft: Boolean,
+    canUp: Boolean,
+    canDown: Boolean,
+    showDivider: Boolean,
+) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val chipBg = if (isDark()) Color(0xFF2C2C2E) else Color(0xFFEEEEF2)
+    Row(
+        Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Txt(sbTokenLabel(token), 15f, textColor(), FontWeight.Medium, Modifier.weight(1f), maxLines = 1)
+        Box(
+            Modifier.size(30.dp).clip(CircleShape)
+                .background(chipBg.copy(alpha = if (canUp) 1f else 0.35f))
+                .pressable { if (canUp) { haptic(view); Prefs.reorderSbItem(token, -1) } },
+            contentAlignment = Alignment.Center
+        ) { Txt("↑", 14f, if (canUp) textColor() else subTextColor(), FontWeight.Bold) }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(30.dp).clip(CircleShape)
+                .background(chipBg.copy(alpha = if (canDown) 1f else 0.35f))
+                .pressable { if (canDown) { haptic(view); Prefs.reorderSbItem(token, 1) } },
+            contentAlignment = Alignment.Center
+        ) { Txt("↓", 14f, if (canDown) textColor() else subTextColor(), FontWeight.Bold) }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier.height(30.dp).clip(CircleShape)
+                .background(Accent.copy(alpha = 0.16f))
+                .pressable { haptic(view); Prefs.moveSbItemSide(token) }
+                .padding(horizontal = 11.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Txt(
+                if (isLeft) tr("To Right →", "لليمين ←") else tr("← To Left", "→ لليسار"),
+                12.5f,
+                Accent,
+                FontWeight.SemiBold
+            )
+        }
+    }
+    if (showDivider) Divider()
 }
 
 @Composable
@@ -549,11 +738,50 @@ private fun IslandPage() {
 
 @Composable
 private fun NavPage() {
-    WallpaperStrip(70) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) { NavBar({}, !SystemState.wallpaperDarkTop) } }
-    Section(footer = tr("Swipe up: Home · Swipe up and hold: Recents · Swipe sideways: Back.", "اسحب لأعلى: الرئيسية · اسحب واثبت لحظة: التطبيقات الأخيرة · اسحب جانبيًا: رجوع.")) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    var previewBg by remember { mutableIntStateOf(0) } // 0 wallpaper, 1 light app, 2 dark app
+    val lightBg = when (previewBg) {
+        1 -> true
+        2 -> false
+        else -> !SystemState.wallpaperDarkBottom
+    }
+    Spacer(Modifier.height(8.dp))
+    Box(
+        Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(22.dp))
+            .background(if (previewBg == 1) Color(0xFFF5F5F7) else Color(0xFF141416))
+    ) {
+        if (previewBg == 0) {
+            Wallpaper.sharp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        }
+        Row(
+            Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(tr("Wallpaper", "الخلفية"), tr("Light App", "خلفية فاتحة"), tr("Dark App", "خلفية غامقة")).forEachIndexed { idx, lbl ->
+                val sel = previewBg == idx
+                Box(
+                    Modifier.clip(CircleShape)
+                        .background(if (sel) Accent else Color.Black.copy(alpha = 0.42f))
+                        .pressable { haptic(view); previewBg = idx }
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Txt(lbl, 11f, Color.White, FontWeight.SemiBold)
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            NavBar({}, lightBg)
+        }
+    }
+    Section(
+        footer = tr(
+            "Smart Auto turns the navigation bar dark when over light apps/pages and white when over dark apps/pages. Swipe up: Home · Swipe up & hold: Recents · Swipe sideways: Back.",
+            "الوضع الذكي التلقائي يحوّل شريط التنقل للغامق فوق الصفحات والتطبيقات الفاتحة وللأبيض فوق الغامقة. اسحب لأعلى: الرئيسية · اسحب واثبت: التطبيقات الأخيرة · اسحب جانبيًا: رجوع."
+        )
+    ) {
         RowSwitch(tr("Navigation bar", "شريط التنقل"), Prefs.navEnabled) { Prefs.navEnabled = it }
         RowSeg(tr("Style", "النمط"), listOf(tr("Pill", "شريط"), tr("Glass pill", "شريط زجاجي"), tr("Buttons", "أزرار")), Prefs.navStyle) { Prefs.navStyle = it }
-        RowSeg(tr("Colour", "اللون"), listOf(tr("Auto", "تلقائي"), tr("Light", "فاتح"), tr("Dark", "داكن")), Prefs.navColor, last = true) { Prefs.navColor = it }
+        RowSeg(tr("Colour", "اللون"), listOf(tr("Smart Auto", "ذكي تلقائي"), tr("Light", "فاتح"), tr("Dark", "غامق")), Prefs.navColor, last = true) { Prefs.navColor = it }
     }
     Section(tr("Size", "الحجم")) {
         RowSlider(tr("Width", "العرض"), Prefs.navWidth, 60f..260f, { "${it.toInt()} dp" }) { Prefs.navWidth = it }

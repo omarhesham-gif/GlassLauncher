@@ -31,6 +31,7 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.view.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +93,36 @@ object SystemState {
     var systemDarkTheme by mutableStateOf(true)
     var screenRotation by mutableIntStateOf(Surface.ROTATION_0)
     var overlayRunning by mutableStateOf(false)
-    var wallpaperDarkTop by mutableStateOf(true) // true -> wallpaper top is dark -> white icons
+
+    // Smart background luminance tracking (Wallpaper + Live App sampling with hysteresis)
+    var wallpaperRawTopLum by mutableFloatStateOf(0.18f)
+    var wallpaperRawBottomLum by mutableFloatStateOf(0.18f)
+    val wallpaperDarkTop: Boolean
+        get() = wallpaperRawTopLum * (1f - Prefs.wallpaperDim) < 0.54f
+    val wallpaperDarkBottom: Boolean
+        get() = wallpaperRawBottomLum * (1f - Prefs.wallpaperDim) < 0.54f
+
+    var launcherSettingsOpen by mutableStateOf(false)
+    var appTopLight by mutableStateOf(false)     // true when app header behind Status Bar is light
+    var appBottomLight by mutableStateOf(false)  // true when app bottom behind Nav Bar is light
+
+    /** Hysteresis deadband (0.46..0.56) prevents flickering on mid-grey backgrounds. */
+    fun applyAppLuminance(topLum: Float, bottomLum: Float) {
+        if (topLum >= 0f) {
+            appTopLight = when {
+                appTopLight && topLum < 0.46f -> false
+                !appTopLight && topLum > 0.56f -> true
+                else -> appTopLight
+            }
+        }
+        if (bottomLum >= 0f) {
+            appBottomLight = when {
+                appBottomLight && bottomLum < 0.46f -> false
+                !appBottomLight && bottomLum > 0.56f -> true
+                else -> appBottomLight
+            }
+        }
+    }
 
     // App launch / return iOS animation state
     var launchingApp by mutableStateOf<AppItem?>(null)

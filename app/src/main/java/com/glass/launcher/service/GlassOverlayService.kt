@@ -3,8 +3,10 @@ package com.glass.launcher.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
+import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
 import android.view.Surface
@@ -42,6 +44,7 @@ import com.glass.launcher.MainActivity
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
 import com.glass.launcher.ui.DynamicIsland
+import com.glass.launcher.ui.InkDark
 import com.glass.launcher.ui.IslandAnchor
 import com.glass.launcher.ui.NavAction
 import com.glass.launcher.ui.NavBar
@@ -53,10 +56,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * System-wide layer: Dynamic Island (locked to physical camera across Portrait & Landscape),
- * transparent iOS status bar (auto-hidden in games & fullscreen), and gesture navigation bar.
+ * System-wide layer:
+ * - Dynamic Island locked to physical camera across Portrait & Landscape
+ * - Smart transparent iOS Status Bar (auto dark-on-light / light-on-dark, hidden in games & fullscreen)
+ * - Smart gesture Navigation Bar (auto dark-on-light / light-on-dark)
  */
 class GlassOverlayService : AccessibilityService() {
     companion object {
@@ -65,6 +72,12 @@ class GlassOverlayService : AccessibilityService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val sampleExec = Executors.newSingleThreadExecutor()
+    private val samplingInFlight = AtomicBoolean(false)
+    private var lastSampleUptime = 0L
+    private var sampleJob: Job? = null
+    private var settleSampleJob: Job? = null
+
     private lateinit var wm: WindowManager
     private var dm: DisplayManager? = null
     private val owner = OverlayOwner()
@@ -93,6 +106,7 @@ class GlassOverlayService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         Prefs.init(this)
+        Prefs.ensureSbPartition()
         SystemState.start(this)
         SystemState.overlayRunning = true
         wm = getSystemService(WindowManager::class.java)
@@ -126,6 +140,7 @@ class GlassOverlayService : AccessibilityService() {
         SystemState.systemDarkTheme =
             (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         onRotationOrMetricsChanged()
+        scheduleLuminanceSample(320L)
     }
 
     private fun currentRotation(): Int =
@@ -163,11 +178,154 @@ class GlassOverlayService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        syncRotationAndVisibility()
-        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val p = e.packageName?.toString() ?: return
-        if (p == "com.android.systemui" || p.contains("inputmethod") || p.contains("keyboard") || p.contains("permissioncontroller")) return
-        SystemState.updateForeground(this, p)
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                syncRotationAndVisibility()
+                val p = e.packageName?.toString() ?: return
+                if (p == "com.android.systemui" || p.contains("inputmethod") || p.contains("keyboard") || p.contains("permissioncontroller")) {
+                    // Keyboard or shade opened/closed -> re-sample bottom/top colors
+                    scheduleLuminanceSample(220L)
+                    return
+                }
+                SystemState.updateForeground(this, p)
+                if (p != packageName) {
+                    scheduleLuminanceSample(140L, withSettleFollowUp = true)
+                }
+            }
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (SystemState.foregroundPkg != packageName) {
+                    scheduleLuminanceSample(200L)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Smart Luminance Sampler
+    private fun needsSmartSampling(): Boolean {
+        if (SystemState.foregroundPkg == packageName) return false
+        val needSb = Prefs.sbEnabled && Prefs.sbOverlayApps && Prefs.sbColorMode == 0 && Prefs.sbOverlayBg == 0 &&
+            !(Prefs.sbHideInGames && SystemState.isForegroundGame)
+        val needNav = Prefs.navEnabled && Prefs.navColor == 0
+        return needSb || needNav
+    }
+
+    private fun scheduleLuminanceSample(delayMs: Long, withSettleFollowUp: Boolean = false) {
+        if (!needsSmartSampling()) return
+        sampleJob?.cancel()
+        sampleJob = scope.launch {
+            delay(delayMs)
+            val now = SystemClock.uptimeMillis()
+            val waitMore = (460L - (now - lastSampleUptime)).coerceAtLeast(0L)
+            if (waitMore > 0L) delay(waitMore)
+            captureAndMeasureLuminance()
+        }
+        if (withSettleFollowUp) {
+            settleSampleJob?.cancel()
+            settleSampleJob = scope.launch {
+                delay(680L)
+                val now = SystemClock.uptimeMillis()
+                val waitMore = (460L - (now - lastSampleUptime)).coerceAtLeast(0L)
+                if (waitMore > 0L) delay(waitMore)
+                captureAndMeasureLuminance()
+            }
+        }
+    }
+
+    private fun captureAndMeasureLuminance() {
+        if (!needsSmartSampling()) return
+        if (!samplingInFlight.compareAndSet(false, true)) return
+        lastSampleUptime = SystemClock.uptimeMillis()
+        val sbH = statusHeight()
+        val navSkipAbovePx = dp(Prefs.navBottom + Prefs.navThickness + 8f)
+        val navLevelPx = dp(Prefs.navBottom + 2f)
+        val isPortrait = islandAnchor == IslandAnchor.TOP || islandAnchor == IslandAnchor.BOTTOM
+
+        runCatching {
+            takeScreenshot(Display.DEFAULT_DISPLAY, sampleExec, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    var hw: Bitmap? = null
+                    var sw: Bitmap? = null
+                    val hb = screenshot.hardwareBuffer
+                    try {
+                        hw = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                        sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                        if (sw != null && sw.width >= 16 && sw.height >= 32) {
+                            val topLum = measureTopMedian(sw, sbH, isPortrait)
+                            val botLum = measureBottomMedian(sw, navSkipAbovePx, navLevelPx)
+                            scope.launch { SystemState.applyAppLuminance(topLum, botLum) }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        runCatching { sw?.recycle() }
+                        runCatching { hw?.recycle() }
+                        runCatching { hb.close() }
+                        samplingInFlight.set(false)
+                    }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    samplingInFlight.set(false)
+                }
+            })
+        }.onFailure {
+            samplingInFlight.set(false)
+        }
+    }
+
+    private fun pixelLum(p: Int): Float =
+        (0.2126f * (p shr 16 and 255) + 0.7152f * (p shr 8 and 255) + 0.0722f * (p and 255)) / 255f
+
+    /** Samples left & right status bar wings (skipping center Dynamic Island) and returns median luminance. */
+    private fun measureTopMedian(b: Bitmap, sbH: Int, skipCenterIsland: Boolean): Float {
+        val w = b.width
+        val h = sbH.coerceIn(6, (b.height * 0.08f).toInt().coerceAtLeast(8))
+        val ys = intArrayOf((h * 0.24f).toInt(), (h * 0.52f).toInt(), (h * 0.80f).toInt())
+        val vals = FloatArray(54)
+        var n = 0
+        for (y in ys) {
+            val yy = y.coerceIn(0, b.height - 1)
+            if (skipCenterIsland) {
+                for (i in 0 until 9) {
+                    val xL = ((w * (0.05f + 0.27f * i / 8f)).toInt()).coerceIn(0, w - 1)
+                    val xR = ((w * (0.68f + 0.27f * i / 8f)).toInt()).coerceIn(0, w - 1)
+                    vals[n++] = pixelLum(b.getPixel(xL, yy))
+                    vals[n++] = pixelLum(b.getPixel(xR, yy))
+                }
+            } else {
+                for (i in 0 until 18) {
+                    val x = ((w * (0.08f + 0.84f * i / 17f)).toInt()).coerceIn(0, w - 1)
+                    vals[n++] = pixelLum(b.getPixel(x, yy))
+                }
+            }
+        }
+        if (n == 0) return -1f
+        vals.sort(0, n)
+        return vals[n / 2]
+    }
+
+    /** Samples pixels directly above and to the sides of the bottom pill (0% overlap with our pill). */
+    private fun measureBottomMedian(b: Bitmap, abovePillPx: Int, pillLevelPx: Int): Float {
+        val w = b.width
+        val h = b.height
+        val vals = FloatArray(45)
+        var n = 0
+        val yAbove = (h - abovePillPx.coerceAtLeast(8)).coerceIn(0, h - 1)
+        for (i in 0 until 21) {
+            val x = ((w * (0.08f + 0.84f * i / 20f)).toInt()).coerceIn(0, w - 1)
+            vals[n++] = pixelLum(b.getPixel(x, yAbove))
+        }
+        val ySide = (h - pillLevelPx.coerceAtLeast(3)).coerceIn(0, h - 1)
+        for (i in 0 until 12) {
+            val frac = i / 11f
+            val xL = ((w * (0.05f + 0.22f * frac)).toInt()).coerceIn(0, w - 1)
+            val xR = ((w * (0.73f + 0.22f * frac)).toInt()).coerceIn(0, w - 1)
+            vals[n++] = pixelLum(b.getPixel(xL, ySide))
+            vals[n++] = pixelLum(b.getPixel(xR, ySide))
+        }
+        if (n == 0) return -1f
+        vals.sort(0, n)
+        return vals[n / 2]
     }
 
     override fun onInterrupt() {}
@@ -177,7 +335,9 @@ class GlassOverlayService : AccessibilityService() {
         SystemState.overlayRunning = false
         runCatching { dm?.unregisterDisplayListener(displayListener) }
         listOf(island, status, nav).forEach { remove(it) }
-        owner.stop(); scope.cancel()
+        owner.stop()
+        scope.cancel()
+        runCatching { sampleExec.shutdownNow() }
         super.onDestroy()
     }
 
@@ -239,12 +399,15 @@ class GlassOverlayService : AccessibilityService() {
                 val bg = when (Prefs.sbOverlayBg) {
                     1 -> Color.Black
                     2 -> Color(0x99000000)
-                    else -> Color.Transparent // 100% transparent everywhere by default!
+                    else -> Color.Transparent
                 }
                 val fg = when (Prefs.sbColorMode) {
                     1 -> Color.White
-                    2 -> Color(0xFF111114)
-                    else -> if (Prefs.sbOverlayBg != 0 || SystemState.systemDarkTheme) Color.White else Color(0xFF111114)
+                    2 -> InkDark
+                    else -> {
+                        if (Prefs.sbOverlayBg != 0) Color.White
+                        else if (SystemState.appTopLight) InkDark else Color.White
+                    }
                 }
                 val isLandscape = islandAnchor == IslandAnchor.LEFT || islandAnchor == IslandAnchor.RIGHT
                 val hDp = statusHeight() / resources.displayMetrics.density
@@ -252,14 +415,14 @@ class GlassOverlayService : AccessibilityService() {
                     StatusBar(
                         color = fg,
                         height = hDp,
-                        centerGapDp = if (isLandscape) 18f else Prefs.islandWidth + 16f,
+                        centerGapDp = if (isLandscape) 18f else Prefs.islandWidth + Prefs.sbIslandGap,
                         subtleShadow = Prefs.sbOverlayBg == 0
                     )
                 }
             }
         }
         wm.addView(status, statusParams())
-        island?.let { runCatching { wm.removeView(it); wm.addView(it, islandLp) } } // keep island on top
+        island?.let { runCatching { wm.removeView(it); wm.addView(it, islandLp) } }
     }
 
     private fun showIsland() {
@@ -271,7 +434,6 @@ class GlassOverlayService : AccessibilityService() {
         islandLp = lp
         island = compose {
             val naturalDir = LocalLayoutDirection.current
-            // Force physical LTR on outer frame so Left/Right camera edges never flip in Arabic RTL
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 val align = when (islandAnchor) {
                     IslandAnchor.LEFT -> Alignment.CenterStart
@@ -301,7 +463,6 @@ class GlassOverlayService : AccessibilityService() {
         wm.addView(island, lp)
     }
 
-    /** Locks the Dynamic Island window directly over the physical punch-hole camera in all 4 rotations. */
     private fun positionIsland(apply: Boolean = true) {
         val lp = islandLp ?: return
         val metrics = wm.currentWindowMetrics
@@ -364,11 +525,10 @@ class GlassOverlayService : AccessibilityService() {
         if (apply) island?.let { runCatching { wm.updateViewLayout(it, lp) } }
     }
 
-    /** Grow the window immediately, shrink after the spring animation finishes. */
     private fun resizeIsland(w: Dp, h: Dp) {
         val lp = islandLp ?: return
         lastTargetW = w; lastTargetH = h
-        val pad = dp(8f) // breathing room for elastic touch bounce
+        val pad = dp(8f)
         val tw = dp(w.value) + pad
         val th = dp(h.value) + pad
         shrinkJob?.cancel()
@@ -396,8 +556,14 @@ class GlassOverlayService : AccessibilityService() {
             val inLauncher = SystemState.foregroundPkg == packageName
             val dimInGame = SystemState.isForegroundGame && !inLauncher
             val alpha by animateFloatAsState(if (dimInGame) 0.35f else 1f, tween(250), label = "nava")
+            val isSettingsLight = Prefs.themeMode == 1 || (Prefs.themeMode == 0 && !SystemState.systemDarkTheme)
+            val lightBg = when {
+                inLauncher && SystemState.launcherSettingsOpen -> isSettingsLight
+                inLauncher -> !SystemState.wallpaperDarkBottom
+                else -> SystemState.appBottomLight
+            }
             Box(Modifier.fillMaxSize().alpha(alpha)) {
-                NavBar(onAction = ::action, lightBackground = inLauncher && !SystemState.wallpaperDarkTop)
+                NavBar(onAction = ::action, lightBackground = lightBg)
             }
         }
         wm.addView(nav, navParams())

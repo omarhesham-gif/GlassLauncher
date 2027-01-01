@@ -1,7 +1,9 @@
 package com.glass.launcher.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +12,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -47,11 +49,9 @@ object NavAction {
 }
 
 /**
- * iOS home indicator with live iPhone gesture physics:
- *  - swipe up → Home
- *  - swipe up & hold (~185ms) → triggers Recents immediately while holding with haptic pop (like iOS)
- *  - swipe sideways → Back / previous app
- *  - double tap & long press → configurable
+ * Smart iOS home indicator:
+ * - Automatically cross-fades to dark ink when over a light background and white when over a dark background.
+ * - Swipe up → Home · Swipe up & hold (~185ms) → live Recents trigger · Swipe sideways → Back / Last app.
  */
 @Composable
 fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
@@ -60,13 +60,23 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     val lift = remember { Animatable(0f) }
     val side = remember { Animatable(0f) }
     val lastTap = remember { longArrayOf(0L) }
-    val color = when (Prefs.navColor) {
-        1 -> Color.White; 2 -> Color.Black
-        else -> if (lightBackground) Color.Black else Color.White
-    }.copy(alpha = Prefs.navOpacity)
+
+    val useDarkGlyph = when (Prefs.navColor) {
+        1 -> false
+        2 -> true
+        else -> lightBackground
+    }
+    val targetBase = if (useDarkGlyph) InkDark else Color.White
+    val animBase by animateColorAsState(targetBase, tween(260), label = "navSmartCol")
+    val color = animBase.copy(alpha = Prefs.navOpacity)
+    val rimColor by animateColorAsState(
+        if (useDarkGlyph) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.18f),
+        tween(260),
+        label = "navRimCol"
+    )
 
     if (Prefs.navStyle == 2) {
-        ButtonsNav(color) { haptic(view); onAction(it) }
+        ButtonsNav(color, useDarkGlyph) { haptic(view); onAction(it) }
         return
     }
 
@@ -88,7 +98,6 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
                                     actionFired = true
                                     NavAction.longPress().takeIf { it != 0 }?.let { haptic(view, true); onAction(it) }
                                 } else if (-ty > th * 1.15f && abs(tx) < -ty) {
-                                    // Swipe up & hold -> trigger Recents live while finger is held!
                                     actionFired = true
                                     haptic(view, true)
                                     onAction(NavAction.RECENTS)
@@ -127,6 +136,7 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
     ) {
         val glass = Prefs.navStyle == 1
         val thick = if (glass) Prefs.navThickness.dp + 4.dp else Prefs.navThickness.dp
+        val glassBorder = if (useDarkGlyph) InkDark.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.52f)
         Box(
             Modifier.padding(bottom = Prefs.navBottom.dp)
                 .graphicsLayer {
@@ -137,12 +147,12 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
                     scaleX = sx; scaleY = sy
                 }
                 .width(Prefs.navWidth.dp).height(thick)
-                .shadow(if (glass) 6.dp else 0.dp, CircleShape)
+                .shadow(if (glass) 5.dp else 0.dp, CircleShape)
                 .then(
-                    if (glass) Modifier.background(color.copy(alpha = color.alpha * 0.35f), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                    if (glass) Modifier.background(color.copy(alpha = color.alpha * 0.38f), CircleShape)
+                        .border(1.dp, glassBorder, CircleShape)
                     else Modifier
-                        .border(0.6.dp, (if (color.red > 0.5f) Color.Black else Color.White).copy(alpha = 0.14f), CircleShape)
+                        .border(0.6.dp, rimColor, CircleShape)
                         .background(color, CircleShape)
                 )
         )
@@ -150,34 +160,48 @@ fun NavBar(onAction: (Int) -> Unit, lightBackground: Boolean = false) {
 }
 
 @Composable
-private fun ButtonsNav(color: Color, onAction: (Int) -> Unit) = Box(
-    Modifier.fillMaxWidth().height(48.dp + Prefs.navBottom.dp).padding(bottom = Prefs.navBottom.dp),
-    contentAlignment = Alignment.Center
-) {
-    Row(
-        Modifier.width(Prefs.navWidth.dp + 90.dp).height(44.dp)
-            .shadow(8.dp, CircleShape)
-            .background(Color(0x55000000), CircleShape)
-            .border(1.dp, Color(0x55FFFFFF), CircleShape),
-        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
+private fun ButtonsNav(color: Color, darkGlyph: Boolean, onAction: (Int) -> Unit) {
+    val capsuleBg by animateColorAsState(
+        if (darkGlyph) Color(0x24000000) else Color(0x55000000),
+        tween(260),
+        label = "btnBg"
+    )
+    val capsuleBorder by animateColorAsState(
+        if (darkGlyph) Color(0x33000000) else Color(0x55FFFFFF),
+        tween(260),
+        label = "btnBorder"
+    )
+    Box(
+        Modifier.fillMaxWidth().height(48.dp + Prefs.navBottom.dp).padding(bottom = Prefs.navBottom.dp),
+        contentAlignment = Alignment.Center
     ) {
-        for (k in listOf(NavAction.BACK, NavAction.HOME, NavAction.RECENTS)) {
-            Box(
-                Modifier.size(44.dp).pressable(
-                    onLongClick = if (k == NavAction.HOME) ({ NavAction.longPress().takeIf { it != 0 }?.let(onAction) }) else null
-                ) { onAction(k) },
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(Modifier.size(18.dp)) {
-                    val sw = 2.2.dp.toPx()
-                    when (k) {
-                        NavAction.BACK -> {
-                            drawLine(color, Offset(size.width * 0.65f, 0f), Offset(size.width * 0.25f, size.height / 2), sw, StrokeCap.Round)
-                            drawLine(color, Offset(size.width * 0.25f, size.height / 2), Offset(size.width * 0.65f, size.height), sw, StrokeCap.Round)
+        Row(
+            Modifier.width(Prefs.navWidth.dp + 90.dp).height(44.dp)
+                .shadow(8.dp, CircleShape)
+                .background(capsuleBg, CircleShape)
+                .border(1.dp, capsuleBorder, CircleShape),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically
+        ) {
+            for (k in listOf(NavAction.BACK, NavAction.HOME, NavAction.RECENTS)) {
+                Box(
+                    Modifier.size(44.dp).pressable(
+                        onLongClick = if (k == NavAction.HOME) ({ NavAction.longPress().takeIf { it != 0 }?.let(onAction) }) else null
+                    ) { onAction(k) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(Modifier.size(18.dp)) {
+                        val sw = 2.2.dp.toPx()
+                        when (k) {
+                            NavAction.BACK -> {
+                                drawLine(color, Offset(size.width * 0.65f, 0f), Offset(size.width * 0.25f, size.height / 2), sw, StrokeCap.Round)
+                                drawLine(color, Offset(size.width * 0.25f, size.height / 2), Offset(size.width * 0.65f, size.height), sw, StrokeCap.Round)
+                            }
+                            NavAction.HOME -> drawCircle(color, size.minDimension / 2 - sw, style = Stroke(sw))
+                            else -> drawRoundRect(
+                                color, Offset(sw, sw), size.copy(size.width - sw * 2, size.height - sw * 2),
+                                CornerRadius(4.dp.toPx()), style = Stroke(sw)
+                            )
                         }
-                        NavAction.HOME -> drawCircle(color, size.minDimension / 2 - sw, style = Stroke(sw))
-                        else -> drawRoundRect(color, Offset(sw, sw), size.copy(size.width - sw * 2, size.height - sw * 2),
-                            CornerRadius(4.dp.toPx()), style = Stroke(sw))
                     }
                 }
             }

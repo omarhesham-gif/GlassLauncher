@@ -64,10 +64,14 @@ object Prefs {
         override fun read() = sp.getBoolean(key, def)
         override fun write(v: Boolean) = sp.edit().putBoolean(key, v).apply()
     }
-    private fun list(k: String): ReadWriteProperty<Any?, List<String>> = object : P<List<String>>(k, emptyList()) {
-        override fun read() = sp.getString(key, "")!!.split('|').filter { it.isNotBlank() }
-        override fun write(v: List<String>) = sp.edit().putString(key, v.joinToString("|")).apply()
-    }
+    private fun list(k: String, d: List<String> = emptyList()): ReadWriteProperty<Any?, List<String>> =
+        object : P<List<String>>(k, d) {
+            override fun read(): List<String> {
+                val raw = sp.getString(key, null) ?: return def
+                return if (raw.isBlank()) emptyList() else raw.split('|').filter { it.isNotBlank() }
+            }
+            override fun write(v: List<String>) = sp.edit().putString(key, v.joinToString("|")).apply()
+        }
 
     // ---------- Appearance & Animations ----------
     var themeMode by int("themeMode", 0)          // 0 auto, 1 light, 2 dark
@@ -113,13 +117,15 @@ object Prefs {
     var initialized by bool("initialized", false)
 
     // ---------- Status bar ----------
+    val allSbTokens = listOf("time", "silent", "cell", "wifi", "battery")
     var sbEnabled by bool("sbEnabled", true)
     var sbOverlayApps by bool("sbOverlayApps", true)  // system-wide transparent by default
     var sbOverlayBg by int("sbOverlayBg", 0)          // 0 transparent, 1 black, 2 glass
-    var sbColorMode by int("sbColorMode", 0)          // 0 auto contrast, 1 white, 2 black
+    var sbColorMode by int("sbColorMode", 0)          // 0 smart auto (luminance), 1 white, 2 dark
     var sbHideInGames by bool("sbHideGames", true)    // auto-hide when launching a game
     var sbHideFullscreen by bool("sbHideFull", true)  // auto-hide in fullscreen immersive apps/games
     var gamePackages by list("gamePkgs")              // "pkg" = force game, "!pkg" = exclude
+    var sbTime by bool("sbTime", true)
     var sbCell by bool("sbCell", true)
     var sbWifi by bool("sbWifi", true)
     var sbBattery by bool("sbBattery", true)
@@ -128,7 +134,69 @@ object Prefs {
     var sb24h by bool("sb24h", false)
     var sbSilent by bool("sbSilent", true)
     var sbScale by float("sbScale", 1f)
-    var sbSidePadding by float("sbSidePad", 26f)
+    var sbSidePadding by float("sbSidePad", 22f)
+    var sbIslandGap by float("sbIslandGap", 16f)      // gap around Dynamic Island
+    var sbIconSpacing by float("sbIconGap", 5f)       // gap between status bar icons
+    var sbWingAlign by int("sbWingAlign", 0)          // 0 centered, 1 outer edges, 2 near island
+    var sbOffsetX by float("sbOffX", 0f)              // horizontal nudge (-24..+24 dp)
+    var sbOffsetY by float("sbOffY", 0f)              // vertical nudge (-12..+12 dp)
+    var sbLeftItems by list("sbLeftItems", listOf("time"))
+    var sbRightItems by list("sbRightItems", listOf("silent", "cell", "wifi", "battery"))
+
+    fun applySbLayoutPreset(preset: Int) {
+        when (preset) {
+            // 0: Classic iOS (Clock Left, Icons Right)
+            0 -> {
+                sbLeftItems = listOf("time")
+                sbRightItems = listOf("silent", "cell", "wifi", "battery")
+            }
+            // 1: Arabic iOS RTL (Icons Left, Clock Right)
+            1 -> {
+                sbLeftItems = listOf("battery", "wifi", "cell", "silent")
+                sbRightItems = listOf("time")
+            }
+            // 2: Balanced Split (Clock + Silent Left, Signal + Wi-Fi + Battery Right)
+            2 -> {
+                sbLeftItems = listOf("time", "silent")
+                sbRightItems = listOf("cell", "wifi", "battery")
+            }
+        }
+    }
+
+    fun moveSbItemSide(token: String) {
+        ensureSbPartition()
+        if (token in sbLeftItems) {
+            sbLeftItems = sbLeftItems - token
+            sbRightItems = listOf(token) + sbRightItems
+        } else {
+            sbRightItems = sbRightItems - token
+            sbLeftItems = sbLeftItems + token
+        }
+    }
+
+    fun reorderSbItem(token: String, delta: Int) {
+        ensureSbPartition()
+        fun shift(items: List<String>): List<String> {
+            val idx = items.indexOf(token)
+            if (idx < 0) return items
+            val target = (idx + delta).coerceIn(0, items.lastIndex)
+            if (target == idx) return items
+            val m = items.toMutableList()
+            val t = m.removeAt(idx)
+            m.add(target, t)
+            return m
+        }
+        if (token in sbLeftItems) sbLeftItems = shift(sbLeftItems)
+        else sbRightItems = shift(sbRightItems)
+    }
+
+    fun ensureSbPartition() {
+        val left = sbLeftItems.filter { it in allSbTokens }.distinct()
+        val right = sbRightItems.filter { it in allSbTokens && it !in left }.distinct()
+        val missing = allSbTokens.filter { it !in left && it !in right }
+        if (left != sbLeftItems) sbLeftItems = left
+        if (right + missing != sbRightItems) sbRightItems = right + missing
+    }
 
     // ---------- Dynamic Island ----------
     var islandEnabled by bool("islandEnabled", true)
