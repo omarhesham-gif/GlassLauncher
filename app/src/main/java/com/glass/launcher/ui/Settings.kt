@@ -265,7 +265,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.5 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.6 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -514,12 +514,13 @@ private fun StatusPage(onPickGames: () -> Unit) {
     Section(
         tr("Smart Status Bar", "شريط الحالة الذكي"),
         tr(
-            "Smart Auto reads the screen brightness behind the status bar in real time: icons turn dark over light apps/pages and white over dark apps/pages, and hide automatically in games.",
-            "الوضع الذكي التلقائي بيتعرف على لون الشاشة ورا الشريط لحظيًا: الأيقونات بتتحول للون الغامق فوق الخلفيات والتطبيقات الفاتحة، وللأبيض فوق الغامقة، وبيختفي تلقائيًا في الألعاب."
+            "Smart Auto adapts icon colour to the app behind it, seamlessly masks Android’s old clock & notification icons using the exact app header colour, and auto-hides in games.",
+            "الوضع الذكي يتكيّف مع لون التطبيق لحظيًا، ويخفي إشعارات وساعة أندرويد القديمة اللي بتظهر ورا الساعة بنفس لون خلفية التطبيق بدقة كأنه شريط الهاتف الأصلي، ويختفي في الألعاب."
         )
     ) {
         RowSwitch(tr("iOS status bar on Home", "شريط iOS في الرئيسية"), Prefs.sbEnabled) { Prefs.sbEnabled = it }
         RowSwitch(tr("Show everywhere in system & apps", "إظهاره في النظام وكل التطبيقات"), Prefs.sbOverlayApps) { Prefs.sbOverlayApps = it }
+        RowSwitch(tr("Hide system notifications behind clock", "إخفاء إشعارات النظام خلف الساعة"), Prefs.sbHideSystemIcons) { Prefs.sbHideSystemIcons = it }
         RowSeg(
             tr("Icon colour", "لون الأيقونات"),
             listOf(tr("Smart Auto", "ذكي تلقائي"), tr("White", "أبيض"), tr("Dark", "غامق")),
@@ -601,6 +602,11 @@ private fun StatusPage(onPickGames: () -> Unit) {
 
     Section(tr("Show / Hide Icons", "إظهار وإخفاء الأيقونات")) {
         RowSwitch(tr("Clock", "الساعة"), Prefs.sbTime) { Prefs.sbTime = it }
+        RowSeg(
+            tr("iOS Clock font numerals", "شكل أرقام الساعة (خط iOS)"),
+            listOf(tr("Auto", "تلقائي"), "9:41 (iOS)", "٩:٤١ (iOS)"),
+            Prefs.sbNumeralMode
+        ) { Prefs.sbNumeralMode = it }
         RowSwitch(tr("Bold time", "ساعة بخط عريض"), Prefs.sbBoldTime) { Prefs.sbBoldTime = it }
         RowSwitch(tr("24-hour time", "نظام 24 ساعة"), Prefs.sb24h) { Prefs.sb24h = it }
         RowSwitch(tr("Cellular signal", "إشارة الشبكة"), Prefs.sbCell) { Prefs.sbCell = it }

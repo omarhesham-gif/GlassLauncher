@@ -15,8 +15,10 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
@@ -39,6 +44,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.glass.launcher.MainActivity
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
+import kotlin.math.abs
 import com.glass.launcher.ui.ISLAND_AURA_PAD_DP
 import com.glass.launcher.ui.InkDark
 import com.glass.launcher.ui.IslandAnchor
@@ -266,52 +272,59 @@ class GlassOverlayService : AccessibilityService() {
                 refreshWindowLayers()
                 val p = e.packageName?.toString() ?: return
                 if (p == "com.android.systemui" || p.contains("inputmethod") || p.contains("keyboard") || p.contains("permissioncontroller")) {
-                    scheduleLuminanceSample(220L)
+                    scheduleLuminanceSample(180L)
                     return
                 }
+                val changedPkg = p != SystemState.foregroundPkg
                 SystemState.updateForeground(this, p)
                 refreshWindowLayers()
                 if (p != packageName) {
-                    scheduleLuminanceSample(140L, withSettleFollowUp = true)
+                    scheduleLuminanceSample(if (changedPkg) 55L else 120L, withSettleFollowUp = true, urgent = changedPkg)
                 }
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if ((SystemState.foregroundPkg != packageName || SystemState.keyguardLocked) && SystemState.screenInteractive) {
-                    scheduleLuminanceSample(220L)
+                    scheduleLuminanceSample(200L)
                 }
             }
         }
     }
 
-    // ------------------------------------------------------------------ Smart Luminance Sampler
+    // ------------------------------------------------------------------ Smart Luminance & Seamless Backdrop Sampler
     private fun needsSmartSampling(): Boolean {
         if (!SystemState.screenInteractive) return false
         // On Lock Screen we sample bottom luminance so NavBar adapts to Lock Screen wallpaper too!
         if (SystemState.foregroundPkg == packageName && !SystemState.keyguardLocked) return false
         val needSb = !SystemState.keyguardLocked && !SystemState.shadeOpen &&
-            Prefs.sbEnabled && Prefs.sbOverlayApps && Prefs.sbColorMode == 0 && Prefs.sbOverlayBg == 0 &&
+            Prefs.sbEnabled && Prefs.sbOverlayApps &&
+            (Prefs.sbColorMode == 0 || (Prefs.sbOverlayBg == 0 && Prefs.sbHideSystemIcons)) &&
             !(Prefs.sbHideInGames && SystemState.isForegroundGame)
         val needNav = Prefs.navEnabled && Prefs.navColor == 0
         return needSb || needNav
     }
 
-    private fun scheduleLuminanceSample(delayMs: Long, withSettleFollowUp: Boolean = false) {
+    private fun scheduleLuminanceSample(
+        delayMs: Long,
+        withSettleFollowUp: Boolean = false,
+        urgent: Boolean = false,
+    ) {
         if (!needsSmartSampling()) return
         sampleJob?.cancel()
         sampleJob = scope.launch {
             delay(delayMs)
+            val minGap = if (urgent) 110L else 380L
             val now = SystemClock.uptimeMillis()
-            val waitMore = (480L - (now - lastSampleUptime)).coerceAtLeast(0L)
+            val waitMore = (minGap - (now - lastSampleUptime)).coerceAtLeast(0L)
             if (waitMore > 0L) delay(waitMore)
             captureAndMeasureLuminance()
         }
         if (withSettleFollowUp) {
             settleSampleJob?.cancel()
             settleSampleJob = scope.launch {
-                delay(700L)
+                delay(380L)
                 val now = SystemClock.uptimeMillis()
-                val waitMore = (480L - (now - lastSampleUptime)).coerceAtLeast(0L)
+                val waitMore = (240L - (now - lastSampleUptime)).coerceAtLeast(0L)
                 if (waitMore > 0L) delay(waitMore)
                 captureAndMeasureLuminance()
             }
@@ -325,7 +338,6 @@ class GlassOverlayService : AccessibilityService() {
         val sbH = statusHeight()
         val navSkipAbovePx = dp(Prefs.navBottom + Prefs.navThickness + 8f)
         val navLevelPx = dp(Prefs.navBottom + 2f)
-        val isPortrait = islandAnchor == IslandAnchor.TOP || islandAnchor == IslandAnchor.BOTTOM
 
         runCatching {
             takeScreenshot(Display.DEFAULT_DISPLAY, sampleExec, object : TakeScreenshotCallback {
@@ -337,9 +349,18 @@ class GlassOverlayService : AccessibilityService() {
                         hw = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
                         sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
                         if (sw != null && sw.width >= 16 && sw.height >= 32) {
-                            val topLum = measureTopMedian(sw, sbH, isPortrait)
+                            val top = measureTopBackdrop(sw, sbH)
                             val botLum = measureBottomMedian(sw, navSkipAbovePx, navLevelPx)
-                            scope.launch { SystemState.applyAppLuminance(topLum, botLum) }
+                            scope.launch {
+                                SystemState.applyAppLuminance(
+                                    topLum = top.lum,
+                                    bottomLum = botLum,
+                                    topLeftArgb = top.topLeftArgb,
+                                    topRightArgb = top.topRightArgb,
+                                    botLeftArgb = top.botLeftArgb,
+                                    botRightArgb = top.botRightArgb,
+                                )
+                            }
                         }
                     } catch (_: Throwable) {
                     } finally {
@@ -362,31 +383,80 @@ class GlassOverlayService : AccessibilityService() {
     private fun pixelLum(p: Int): Float =
         (0.2126f * (p shr 16 and 255) + 0.7152f * (p shr 8 and 255) + 0.0722f * (p and 255)) / 255f
 
-    private fun measureTopMedian(b: Bitmap, sbH: Int, skipCenterIsland: Boolean): Float {
+    private class TopBackdropSample(
+        val lum: Float,
+        val topLeftArgb: Int,
+        val topRightArgb: Int,
+        val botLeftArgb: Int,
+        val botRightArgb: Int,
+    )
+
+    /**
+     * Reads uncovered live app pixels at `y = 1..2 px` (above our camouflage layer which starts at `y = 3 px`)
+     * and `y = sbH + 2 px` (just below the status bar):
+     * - Zero self-feedback even when takeScreenshot includes accessibility overlays!
+     * - 100% free of Android notification icon glyphs (which sit at `y ≈ 24%..78%` of `sbH`).
+     */
+    private fun measureTopBackdrop(b: Bitmap, sbH: Int): TopBackdropSample {
         val w = b.width
-        val h = sbH.coerceIn(6, (b.height * 0.08f).toInt().coerceAtLeast(8))
-        val ys = intArrayOf((h * 0.24f).toInt(), (h * 0.52f).toInt(), (h * 0.80f).toInt())
-        val vals = FloatArray(54)
-        var n = 0
-        for (y in ys) {
-            val yy = y.coerceIn(0, b.height - 1)
-            if (skipCenterIsland) {
-                for (i in 0 until 9) {
-                    val xL = ((w * (0.05f + 0.27f * i / 8f)).toInt()).coerceIn(0, w - 1)
-                    val xR = ((w * (0.68f + 0.27f * i / 8f)).toInt()).coerceIn(0, w - 1)
-                    vals[n++] = pixelLum(b.getPixel(xL, yy))
-                    vals[n++] = pixelLum(b.getPixel(xR, yy))
-                }
-            } else {
-                for (i in 0 until 18) {
-                    val x = ((w * (0.08f + 0.84f * i / 17f)).toInt()).coerceIn(0, w - 1)
-                    vals[n++] = pixelLum(b.getPixel(x, yy))
-                }
+        val h = b.height
+        val y1 = 1.coerceAtMost(h - 1)
+        val y2 = 2.coerceAtMost(h - 1)
+        val yBelow = (sbH + 2).coerceIn(0, h - 1)
+
+        val rL = IntArray(18); val gL = IntArray(18); val bL = IntArray(18)
+        val rR = IntArray(18); val gR = IntArray(18); val bR = IntArray(18)
+        val brL = IntArray(9); val bgL = IntArray(9); val bbL = IntArray(9)
+        val brR = IntArray(9); val bgR = IntArray(9); val bbR = IntArray(9)
+        val lums = FloatArray(36)
+        var kL = 0; var kR = 0; var kLum = 0
+
+        for (i in 0 until 9) {
+            val frac = i / 8f
+            val xL = ((w * (0.12f + 0.24f * frac)).toInt()).coerceIn(0, w - 1)
+            val xR = ((w * (0.64f + 0.24f * frac)).toInt()).coerceIn(0, w - 1)
+
+            for (yy in intArrayOf(y1, y2)) {
+                val pL = b.getPixel(xL, yy)
+                rL[kL] = pL shr 16 and 255; gL[kL] = pL shr 8 and 255; bL[kL] = pL and 255; kL++
+                lums[kLum++] = pixelLum(pL)
+
+                val pR = b.getPixel(xR, yy)
+                rR[kR] = pR shr 16 and 255; gR[kR] = pR shr 8 and 255; bR[kR] = pR and 255; kR++
+                lums[kLum++] = pixelLum(pR)
             }
+
+            val pbL = b.getPixel(xL, yBelow)
+            brL[i] = pbL shr 16 and 255; bgL[i] = pbL shr 8 and 255; bbL[i] = pbL and 255
+
+            val pbR = b.getPixel(xR, yBelow)
+            brR[i] = pbR shr 16 and 255; bgR[i] = pbR shr 8 and 255; bbR[i] = pbR and 255
         }
-        if (n == 0) return -1f
-        vals.sort(0, n)
-        return vals[n / 2]
+
+        rL.sort(); gL.sort(); bL.sort()
+        rR.sort(); gR.sort(); bR.sort()
+        brL.sort(); bgL.sort(); bbL.sort()
+        brR.sort(); bgR.sort(); bbR.sort()
+        lums.sort()
+
+        val mrL = rL[9]; val mgL = gL[9]; val mbL = bL[9]
+        val mrR = rR[9]; val mgR = gR[9]; val mbR = bR[9]
+        val topLeft = (0xFF shl 24) or (mrL shl 16) or (mgL shl 8) or mbL
+        val topRight = (0xFF shl 24) or (mrR shl 16) or (mgR shl 8) or mbR
+
+        val diffL = abs(mrL - brL[4]) + abs(mgL - bgL[4]) + abs(mbL - bbL[4])
+        val botLeft = if (diffL <= 55) (0xFF shl 24) or (brL[4] shl 16) or (bgL[4] shl 8) or bbL[4] else topLeft
+
+        val diffR = abs(mrR - brR[4]) + abs(mgR - bgR[4]) + abs(mbR - bbR[4])
+        val botRight = if (diffR <= 55) (0xFF shl 24) or (brR[4] shl 16) or (bgR[4] shl 8) or bbR[4] else topRight
+
+        return TopBackdropSample(
+            lum = lums[18],
+            topLeftArgb = topLeft,
+            topRightArgb = topRight,
+            botLeftArgb = botLeft,
+            botRightArgb = botRight,
+        )
     }
 
     private fun measureBottomMedian(b: Bitmap, abovePillPx: Int, pillLevelPx: Int): Float {
@@ -518,7 +588,13 @@ class GlassOverlayService : AccessibilityService() {
             val hideFull = Prefs.sbHideFullscreen && !inLauncher && !SystemState.systemStatusBarVisible
             val hideSystemOverlay = SystemState.keyguardLocked || SystemState.shadeOpen
             val show = !inLauncher && !hideGame && !hideFull && !hideSystemOverlay
-            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(180), label = "sba")
+            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(160), label = "sba")
+
+            val useSeamlessCamo = Prefs.sbOverlayBg == 0 && Prefs.sbHideSystemIcons
+            val animTopL by animateColorAsState(Color(SystemState.appSbTopLeftArgb), tween(150), label = "sbTL")
+            val animTopR by animateColorAsState(Color(SystemState.appSbTopRightArgb), tween(150), label = "sbTR")
+            val animBotL by animateColorAsState(Color(SystemState.appSbBotLeftArgb), tween(150), label = "sbBL")
+            val animBotR by animateColorAsState(Color(SystemState.appSbBotRightArgb), tween(150), label = "sbBR")
 
             if (alpha > 0.01f) {
                 val bg = when (Prefs.sbOverlayBg) {
@@ -537,11 +613,38 @@ class GlassOverlayService : AccessibilityService() {
                 val isLandscape = islandAnchor == IslandAnchor.LEFT || islandAnchor == IslandAnchor.RIGHT
                 val hDp = statusHeight() / resources.displayMetrics.density
                 Box(Modifier.fillMaxSize().alpha(alpha).background(bg)) {
+                    if (useSeamlessCamo) {
+                        // Leaves top 3 physical pixels at the screen bezel transparent for live color sensing,
+                        // while seamlessly covering 100% of Android's notification icons & native clock below!
+                        Canvas(Modifier.fillMaxSize()) {
+                            val topOffset = 3f.coerceAtMost(size.height * 0.1f)
+                            val coverH = (size.height - topOffset).coerceAtLeast(1f)
+                            val halfW = size.width * 0.50f
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(animTopL, animBotL),
+                                    startY = topOffset,
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(0f, topOffset),
+                                size = Size(halfW + 2f, coverH)
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(animTopR, animBotR),
+                                    startY = topOffset,
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(halfW, topOffset),
+                                size = Size(size.width - halfW, coverH)
+                            )
+                        }
+                    }
                     StatusBar(
                         color = fg,
                         height = hDp,
                         centerGapDp = if (isLandscape) 18f else Prefs.islandWidth + Prefs.sbIslandGap,
-                        subtleShadow = Prefs.sbOverlayBg == 0
+                        subtleShadow = Prefs.sbOverlayBg == 0 && !useSeamlessCamo
                     )
                 }
             }

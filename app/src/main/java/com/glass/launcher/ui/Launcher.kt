@@ -110,6 +110,9 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
     var spotlight by remember { mutableStateOf(false) }
     var settings by settingsOpen
     LaunchedEffect(settings) { SystemState.launcherSettingsOpen = settings }
+    LaunchedEffect(Prefs.sbEnabled, Prefs.navEnabled, SystemState.overlayRunning, SystemState.shadeOpen) {
+        com.glass.launcher.MainActivity.refreshSystemBars()
+    }
 
     // Wallpaper (debounced so sliders stay smooth)
     LaunchedEffect(Prefs.wallpaper, Prefs.glassBlur, Prefs.glassSaturation) { delay(220); Wallpaper.load(ctx) }

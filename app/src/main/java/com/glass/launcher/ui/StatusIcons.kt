@@ -61,7 +61,7 @@ fun rememberNow(): Long {
 }
 
 fun timeText(t: Long, h24: Boolean = Prefs.sb24h): String =
-    SimpleDateFormat(if (h24) "HH:mm" else "h:mm", Locale.getDefault()).format(Date(t))
+    SimpleDateFormat(if (h24) "HH:mm" else "h:mm", Locale.US).format(Date(t))
 
 // ------------------------------------------------------------------ icons
 @Composable
@@ -94,10 +94,10 @@ fun WifiIcon(level: Int, color: Color, modifier: Modifier = Modifier) = Canvas(m
 
 private fun col(c: Color, on: Boolean) = if (on) c else c.copy(alpha = c.alpha * 0.28f)
 
-/** iOS battery: thin outline, nub, fill coloured by state, optional % knocked-out inside. */
+/** iOS battery: thin outline, nub, fill coloured by state, optional % knocked-out inside in SF digits. */
 @Composable
 fun BatteryIcon(level: Int, charging: Boolean, color: Color, percentInside: Boolean, modifier: Modifier = Modifier) {
-    val tm = rememberTextMeasurer()
+    val numeralMode = Prefs.sbNumeralMode
     val fill = when {
         charging -> IosGreen
         SystemState.powerSave -> BatteryYellow
@@ -111,12 +111,42 @@ fun BatteryIcon(level: Int, charging: Boolean, color: Color, percentInside: Bool
         if (percentInside) {
             drawRoundRect(color.copy(alpha = 0.34f), Offset.Zero, Size(bodyW, size.height), r)
             drawRoundRect(fill, Offset.Zero, Size(bodyW * (level.coerceIn(4, 100) / 100f), size.height), r)
-            val txt = tm.measure("$level", TextStyle(fontSize = 9.5.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center))
-            val o = Offset((bodyW - txt.size.width) / 2, (size.height - txt.size.height) / 2)
+            val capH = size.height * 0.60f
             when {
-                fill == color -> drawText(txt, Color.Black, o, blendMode = BlendMode.DstOut)
-                fill == BatteryYellow -> drawText(txt, InkDark, o)
-                else -> drawText(txt, Color.White, o)
+                fill == color -> drawIosDigitsCentered(
+                    rawText = "$level",
+                    boxLeft = 0f,
+                    boxTop = 0f,
+                    boxW = bodyW,
+                    boxH = size.height,
+                    capH = capH,
+                    color = Color.Black,
+                    bold = true,
+                    numeralMode = numeralMode,
+                    blendMode = BlendMode.DstOut
+                )
+                fill == BatteryYellow -> drawIosDigitsCentered(
+                    rawText = "$level",
+                    boxLeft = 0f,
+                    boxTop = 0f,
+                    boxW = bodyW,
+                    boxH = size.height,
+                    capH = capH,
+                    color = InkDark,
+                    bold = true,
+                    numeralMode = numeralMode
+                )
+                else -> drawIosDigitsCentered(
+                    rawText = "$level",
+                    boxLeft = 0f,
+                    boxTop = 0f,
+                    boxW = bodyW,
+                    boxH = size.height,
+                    capH = capH,
+                    color = Color.White,
+                    bold = true,
+                    numeralMode = numeralMode
+                )
             }
         } else {
             val sw = 1.dp.toPx()
@@ -205,16 +235,12 @@ private fun isTokenVisible(token: String): Boolean = when (token) {
 @Composable
 private fun StatusToken(token: String, now: Long, color: Color, textShadow: Shadow?) {
     when (token) {
-        "time" -> BasicText(
-            timeText(now),
-            maxLines = 1,
-            style = TextStyle(
-                color = color,
-                fontSize = 16.sp,
-                fontWeight = if (Prefs.sbBoldTime) FontWeight.SemiBold else FontWeight.Normal,
-                letterSpacing = (-0.2).sp,
-                shadow = textShadow
-            )
+        "time" -> IosNumberText(
+            rawText = timeText(now),
+            color = color,
+            fontSize = 16.5.sp,
+            bold = Prefs.sbBoldTime,
+            subtleShadow = textShadow != null,
         )
         "silent" -> {
             if (SystemState.dnd) MoonIcon(color)
@@ -233,7 +259,13 @@ private fun StatusToken(token: String, now: Long, color: Color, textShadow: Shad
         }
         "battery" -> Row(verticalAlignment = Alignment.CenterVertically) {
             if (Prefs.sbPercent == 2) {
-                BasicText("${SystemState.battery}%", maxLines = 1, style = TextStyle(color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, shadow = textShadow))
+                IosNumberText(
+                    rawText = "${SystemState.battery}%",
+                    color = color,
+                    fontSize = 13.sp,
+                    bold = true,
+                    subtleShadow = textShadow != null,
+                )
                 Spacer(Modifier.width(4.dp))
             }
             BatteryIcon(SystemState.battery, SystemState.charging, color, Prefs.sbPercent == 1)

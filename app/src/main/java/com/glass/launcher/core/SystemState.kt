@@ -131,9 +131,20 @@ object SystemState {
     var launcherSettingsOpen by mutableStateOf(false)
     var appTopLight by mutableStateOf(false)     // true when app header behind Status Bar is light
     var appBottomLight by mutableStateOf(false)  // true when app bottom behind Nav Bar is light
+    var appSbTopLeftArgb by mutableIntStateOf(0xFF000000.toInt())
+    var appSbTopRightArgb by mutableIntStateOf(0xFF000000.toInt())
+    var appSbBotLeftArgb by mutableIntStateOf(0xFF000000.toInt())
+    var appSbBotRightArgb by mutableIntStateOf(0xFF000000.toInt())
 
     /** Hysteresis deadband (0.45..0.56) prevents flickering on mid-grey backgrounds. */
-    fun applyAppLuminance(topLum: Float, bottomLum: Float) {
+    fun applyAppLuminance(
+        topLum: Float,
+        bottomLum: Float,
+        topLeftArgb: Int? = null,
+        topRightArgb: Int? = null,
+        botLeftArgb: Int? = null,
+        botRightArgb: Int? = null,
+    ) {
         if (topLum >= 0f) {
             appTopLight = when {
                 appTopLight && topLum < 0.45f -> false
@@ -148,6 +159,10 @@ object SystemState {
                 else -> appBottomLight
             }
         }
+        if (topLeftArgb != null) appSbTopLeftArgb = topLeftArgb
+        if (topRightArgb != null) appSbTopRightArgb = topRightArgb
+        if (botLeftArgb != null) appSbBotLeftArgb = botLeftArgb
+        if (botRightArgb != null) appSbBotRightArgb = botRightArgb
     }
 
     // App launch / return iOS animation state
@@ -307,6 +322,9 @@ object SystemState {
         started = true
         val c = ctx.applicationContext
         systemDarkTheme = (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        appTopLight = !systemDarkTheme
+        val initSb = if (systemDarkTheme) 0xFF101013.toInt() else 0xFFFFFFFF.toInt()
+        appSbTopLeftArgb = initSb; appSbTopRightArgb = initSb; appSbBotLeftArgb = initSb; appSbBotRightArgb = initSb
         refreshKeyguard(c)
 
         // Torch + Real-Time System-Wide Camera In-Use Privacy Monitor (zero permissions)

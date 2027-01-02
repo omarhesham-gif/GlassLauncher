@@ -36,6 +36,10 @@ class MainActivity : ComponentActivity() {
             act.settingsOpen.value = true
             return true
         }
+
+        fun refreshSystemBars() {
+            resumedInstance?.syncSystemBars()
+        }
     }
 
     private val homeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -77,6 +81,11 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) syncSystemBars()
+    }
+
     override fun onResume() {
         super.onResume()
         resumedInstance = this
@@ -85,6 +94,10 @@ class MainActivity : ComponentActivity() {
             wasPaused = false
             SystemState.homeReturnTrigger = SystemClock.uptimeMillis()
         }
+        syncSystemBars()
+    }
+
+    fun syncSystemBars() {
         runCatching {
             WindowCompat.getInsetsController(window, window.decorView).apply {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE

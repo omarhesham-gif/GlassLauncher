@@ -121,7 +121,9 @@ object Prefs {
     var sbEnabled by bool("sbEnabled", true)
     var sbOverlayApps by bool("sbOverlayApps", true)  // system-wide transparent by default
     var sbOverlayBg by int("sbOverlayBg", 0)          // 0 transparent, 1 black, 2 glass
+    var sbHideSystemIcons by bool("sbHideSysIcons", true) // hides system notif icons & clock behind iOS bar
     var sbColorMode by int("sbColorMode", 0)          // 0 smart auto (luminance), 1 white, 2 dark
+    var sbNumeralMode by int("sbNumerals", 0)         // 0 auto by locale, 1 iOS English (9:41), 2 iOS Arabic (٩:٤١)
     var sbHideInGames by bool("sbHideGames", true)    // auto-hide when launching a game
     var sbHideFullscreen by bool("sbHideFull", true)  // auto-hide in fullscreen immersive apps/games
     var gamePackages by list("gamePkgs")              // "pkg" = force game, "!pkg" = exclude

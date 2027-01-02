@@ -192,14 +192,27 @@ fun ClockWidget(size: Dp, labelColor: Color) {
                         Txt(SimpleDateFormat("EEEE", Locale.getDefault()).format(Date(now)), 12.5f, Color(0xFFFF453A), FontWeight.SemiBold, maxLines = 1)
                         Txt(SimpleDateFormat("MMM", Locale.getDefault()).format(Date(now)), 12f, subTextColor(), FontWeight.Medium, maxLines = 1)
                     }
-                    Txt(SimpleDateFormat("d", Locale.getDefault()).format(Date(now)), 40f, textColor(), FontWeight.Light)
+                    Spacer(Modifier.height(3.dp))
+                    IosNumberText(
+                        rawText = SimpleDateFormat("d", Locale.US).format(Date(now)),
+                        color = textColor(),
+                        fontSize = 37.sp,
+                        bold = true,
+                    )
                 }
                 Column {
-                    Txt(timeText(now), 19f, textColor(), FontWeight.SemiBold)
-                    Txt(
-                        SimpleDateFormat("yyyy", Locale.getDefault()).format(Date(now)),
-                        11.5f,
-                        if (dark) Color(0x99EBEBF5) else Color(0x993C3C43)
+                    IosNumberText(
+                        rawText = timeText(now),
+                        color = textColor(),
+                        fontSize = 19.sp,
+                        bold = true,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    IosNumberText(
+                        rawText = SimpleDateFormat("yyyy", Locale.US).format(Date(now)),
+                        color = if (dark) Color(0x99EBEBF5) else Color(0x993C3C43),
+                        fontSize = 12.sp,
+                        bold = false,
                     )
                 }
             }
@@ -246,7 +259,12 @@ fun BatteryWidget(size: Dp, labelColor: Color) {
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (SystemState.charging) BoltIcon(textColor())
-                        Txt("$lvl%", 18f, textColor(), FontWeight.SemiBold)
+                        IosNumberText(
+                            rawText = "$lvl%",
+                            color = textColor(),
+                            fontSize = 18.sp,
+                            bold = true,
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
