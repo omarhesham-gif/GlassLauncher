@@ -11,8 +11,8 @@ android {
         applicationId = "com.glass.launcher"
         minSdk = 31
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.3"
+        versionCode = 6
+        versionName = "2.4"
         resourceConfigurations += listOf("en", "ar")
     }
     signingConfigs {

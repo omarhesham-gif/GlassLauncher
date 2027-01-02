@@ -1,8 +1,8 @@
 package com.glass.launcher.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BlurMaskFilter
-import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -13,13 +13,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,13 +31,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,10 +43,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -67,6 +63,10 @@ import androidx.core.graphics.drawable.toBitmap
 import com.glass.launcher.core.Flash
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -81,76 +81,55 @@ object IslandAnchor {
     const val BOTTOM = 3  // Upside-down 180°
 }
 
-/** Constant bezel-side padding so the capsule's screen position never shifts by even 1px when glowing. */
-val IslandBezelPad = 14.dp
+/** Fixed transparent margin around the stationary aura window (never resizes, never intercepts touches). */
+const val ISLAND_AURA_PAD_DP = 52f
 
-private val LedCameraGreen = Color(0xFF30D158)
-private val LedCameraCore = Color(0xFFB8FFD0)
-private val LedMicOrange = Color(0xFFFF9500)
-private val LedMicCore = Color(0xFFFFE4B5)
+private val PureCameraGreen = Color(0xFF30D158)
+private val PureMicOrange = Color(0xFFFF9500)
 private val OpticalDecayEasing = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
 
 /**
- * Refined, Minimalist Optical Dynamic Island:
- * - Never balloons into intrusive screen-blocking banners.
- * - Ignites a diffused, multi-layered Gaussian light aura in the notifying app's brand color
- *   (e.g. Emerald Green for WhatsApp) that naturally decays like a physical light source.
- * - Houses a realistic hardware-style indicator lamp inside the capsule:
- *     • Emerald Green LED when the Camera is in use
- *     • Warm Orange LED when the Microphone is in use
- * - Interactive right in place: tap while glowing opens the notification; tap/swipe controls music
- *   or triggers quick actions (Torch, Silent/Ring, Notifications) with tactile light feedback.
+ * Shared reactive optical light controller so the passive untouchable Aura window
+ * and the rock-solid stationary Capsule window animate in exact frame lockstep
+ * without ever resizing or moving either window!
  */
-@Composable
-fun DynamicIsland(
-    anchor: Int = IslandAnchor.TOP,
-    onWindowBounds: (w: Dp, h: Dp, settled: Boolean) -> Unit = { _, _, _ -> },
-    onGlobalAction: (Int) -> Unit = {},
-    onOpenSettings: () -> Unit = {},
-) {
-    val ctx = LocalContext.current
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    val sideAnchored = anchor == IslandAnchor.LEFT || anchor == IslandAnchor.RIGHT
+object IslandLight {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val level = Animatable(0f)
+    val shimmer = Animatable(0f)
+    var colorArgb by mutableIntStateOf(0xFF25D366.toInt())
+    var activeFlash by mutableStateOf<Flash?>(null)
+    private var animJob: Job? = null
+    private var shimmerJob: Job? = null
 
-    val pillW = if (sideAnchored) Prefs.islandHeight.dp else Prefs.islandWidth.dp
-    val pillH = if (sideAnchored) Prefs.islandWidth.dp else Prefs.islandHeight.dp
-
-    val flash = SystemState.flash
-    val media = SystemState.media?.takeIf { Prefs.islandMedia }
-    val camLedOn = Prefs.islandCamLed && SystemState.cameraInUse
-    val micLedOn = Prefs.islandMicLed && SystemState.micInUse
-
-    var activeFlash by remember { mutableStateOf<Flash?>(null) }
-    var targetGlowArgb by remember { mutableIntStateOf(0xFF25D366.toInt()) }
-    val lightAnim = remember { Animatable(0f) }
-    val shimmerAngle = remember { Animatable(0f) }
-
-    var pressed by remember { mutableStateOf(false) }
-    var dragX by remember { mutableFloatStateOf(0f) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-
-    fun triggerLocalPulse(colorArgb: Int, durationMs: Int = 1500) {
+    fun pulse(argb: Int, durationMs: Int = 1400) {
         if (!Prefs.islandGlow) return
-        targetGlowArgb = colorArgb
-        scope.launch {
-            lightAnim.animateTo(0.85f, tween(160, easing = FastOutSlowInEasing))
-            lightAnim.animateTo(0f, tween(durationMs, easing = OpticalDecayEasing))
+        colorArgb = argb
+        animJob?.cancel()
+        animJob = scope.launch {
+            level.animateTo(0.88f, tween(150, easing = FastOutSlowInEasing))
+            level.animateTo(0f, tween(durationMs, easing = OpticalDecayEasing))
         }
-        scope.launch {
-            shimmerAngle.snapTo(0f)
-            shimmerAngle.animateTo(360f, tween(900, easing = FastOutSlowInEasing))
+        shimmerJob?.cancel()
+        shimmerJob = scope.launch {
+            shimmer.snapTo(0f)
+            shimmer.animateTo(360f, tween(900, easing = FastOutSlowInEasing))
         }
     }
 
-    // Physical light ignition -> gentle breath -> natural optical decay
-    LaunchedEffect(flash) {
+    fun extinguish() {
+        activeFlash = null
+        SystemState.flash = null
+        animJob?.cancel()
+        animJob = scope.launch {
+            level.animateTo(0f, tween(220, easing = OpticalDecayEasing))
+        }
+    }
+
+    fun onFlashChanged(flash: Flash?, onVibrate: () -> Unit) {
         if (flash == null) {
-            if (activeFlash?.kind == Flash.NOTIF) {
-                activeFlash = null
-                lightAnim.animateTo(0f, tween(320, easing = OpticalDecayEasing))
-            }
-            return@LaunchedEffect
+            if (activeFlash?.kind == Flash.NOTIF) extinguish()
+            return
         }
         val allowed = when (flash.kind) {
             Flash.NOTIF -> Prefs.islandNotifs
@@ -160,17 +139,20 @@ fun DynamicIsland(
             Flash.TORCH, Flash.TIMER_DONE -> true
             else -> false
         }
-        if (!allowed || System.currentTimeMillis() - flash.stamp > 3500L || SystemState.keyguardLocked) {
-            return@LaunchedEffect
-        }
-        activeFlash = flash
-        targetGlowArgb = flash.colorArgb
-        haptic(view)
+        if (!allowed || System.currentTimeMillis() - flash.stamp > 4500L) return
 
+        activeFlash = flash
+        colorArgb = flash.colorArgb
+        onVibrate()
+
+        animJob?.cancel()
+        shimmerJob?.cancel()
         if (!Prefs.islandGlow) {
-            delay((Prefs.islandDuration * 1000f).toLong())
-            if (activeFlash === flash) activeFlash = null
-            return@LaunchedEffect
+            animJob = scope.launch {
+                delay((Prefs.islandDuration * 1000f).toLong())
+                if (activeFlash === flash) activeFlash = null
+            }
+            return
         }
 
         val totalMs = when (flash.kind) {
@@ -180,274 +162,292 @@ fun DynamicIsland(
             else -> (Prefs.islandDuration * 1000f).toLong().coerceAtLeast(2200L)
         }
 
-        launch {
-            shimmerAngle.snapTo(0f)
-            shimmerAngle.animateTo(360f, tween(1350, easing = FastOutSlowInEasing))
+        shimmerJob = scope.launch {
+            shimmer.snapTo(0f)
+            shimmer.animateTo(360f, tween(1350, easing = FastOutSlowInEasing))
         }
-
-        // 1. Soft optical ignition (lamp turning on)
-        lightAnim.animateTo(1f, tween(270, easing = FastOutSlowInEasing))
-        // 2. Subtle living filament breath
-        lightAnim.animateTo(0.86f, tween(260, easing = LinearEasing))
-        lightAnim.animateTo(0.96f, tween(260, easing = FastOutSlowInEasing))
-        // 3. Long smooth natural decay to darkness
-        val decayMs = (totalMs - 790L).toInt().coerceAtLeast(900)
-        lightAnim.animateTo(0f, tween(decayMs, easing = OpticalDecayEasing))
-        if (activeFlash === flash) activeFlash = null
-    }
-
-    // Perceptual gamma curve makes the fading tail look like a real dimming light source
-    val rawLight = lightAnim.value.coerceIn(0f, 1f)
-    val opticalGain = rawLight.pow(1.55f) * Prefs.islandGlowIntensity
-    val glowColor by animateColorAsState(Color(targetGlowArgb), tween(240), label = "glowHue")
-    val isGlowing = opticalGain > 0.006f
-
-    val hideAll = SystemState.keyguardLocked || SystemState.shadeOpen ||
-        (Prefs.islandHideInGames && SystemState.isForegroundGame && !isGlowing && !camLedOn && !micLedOn)
-    val showCapsule = !hideAll && (Prefs.islandIdle || isGlowing || camLedOn || micLedOn || media?.playing == true)
-    val capsuleAlpha by animateFloatAsState(if (showCapsule) 1f else 0f, tween(220), label = "capAlpha")
-
-    // Window canvas padding: expands generously while glowing so Gaussian blur NEVER clips at window edges,
-    // and shrinks tightly around the pill once light finishes fading so surrounding status bar stays touch-free.
-    val spreadDp = (Prefs.islandGlowSpread + 16f).dp
-    val sidePad = if (isGlowing) spreadDp else 4.dp
-    val inwardPad = if (isGlowing) spreadDp else 4.dp
-
-    val winW = if (sideAnchored) (IslandBezelPad + pillW + inwardPad) else (pillW + sidePad * 2)
-    val winH = if (sideAnchored) (pillH + sidePad * 2) else (IslandBezelPad + pillH + inwardPad)
-
-    SideEffect {
-        onWindowBounds(winW, winH, !isGlowing)
-    }
-    LaunchedEffect(isGlowing, winW, winH) {
-        if (!isGlowing) {
-            delay(80L)
-            onWindowBounds(winW, winH, true)
+        animJob = scope.launch {
+            // 1. Smooth optical ignition
+            level.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+            // 2. Gentle living presence
+            level.animateTo(0.88f, tween(250, easing = LinearEasing))
+            level.animateTo(0.96f, tween(250, easing = FastOutSlowInEasing))
+            // 3. Natural perceptual decay to complete darkness
+            val decayMs = (totalMs - 760L).toInt().coerceAtLeast(900)
+            level.animateTo(0f, tween(decayMs, easing = OpticalDecayEasing))
+            if (activeFlash === flash) activeFlash = null
         }
     }
+}
 
-    // Subtle tactile micro-response (never enlarges intrusively!)
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else if (rawLight > 0.82f) 1.022f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
-        label = "pillScale"
-    )
-    val nudgeX by animateFloatAsState(dragX * 0.10f, spring(0.7f, 480f), label = "nx")
-    val nudgeY by animateFloatAsState(dragY * 0.10f, spring(0.7f, 480f), label = "ny")
+@Composable
+private fun isIslandVisible(): Boolean {
+    val rawLight = IslandLight.level.value
+    val isGlowing = rawLight > 0.006f && Prefs.islandGlow
+    val camLedOn = Prefs.islandCamLed && SystemState.cameraInUse
+    val micLedOn = Prefs.islandMicLed && SystemState.micInUse
+    val mediaOn = Prefs.islandMedia && SystemState.media?.playing == true
+    // Note: Always allowed on Lock Screen (keyguardLocked)! Only hides in games if user opted in.
+    val hideInGame = !SystemState.keyguardLocked && Prefs.islandHideInGames &&
+        SystemState.isForegroundGame && !isGlowing && !camLedOn && !micLedOn
+    return !hideInGame && (Prefs.islandIdle || isGlowing || camLedOn || micLedOn || mediaOn)
+}
 
-    val padTop = if (anchor == IslandAnchor.TOP) IslandBezelPad else if (anchor == IslandAnchor.BOTTOM) inwardPad else sidePad
-    val padBottom = if (anchor == IslandAnchor.BOTTOM) IslandBezelPad else if (anchor == IslandAnchor.TOP) inwardPad else sidePad
-    val padLeft = if (anchor == IslandAnchor.LEFT) IslandBezelPad else if (anchor == IslandAnchor.RIGHT) inwardPad else sidePad
-    val padRight = if (anchor == IslandAnchor.RIGHT) IslandBezelPad else if (anchor == IslandAnchor.LEFT) inwardPad else sidePad
+/**
+ * Passive, untouchable diffused light-bloom layer (`FLAG_NOT_TOUCHABLE`).
+ * Fixed size (`pillW + 104dp` x `pillH + 104dp`) so it NEVER resizes, NEVER clips, and NEVER blocks touches.
+ */
+@Composable
+fun IslandAuraOverlay(anchor: Int = IslandAnchor.TOP) {
+    val sideAnchored = anchor == IslandAnchor.LEFT || anchor == IslandAnchor.RIGHT
+    val pillW = if (sideAnchored) Prefs.islandHeight.dp else Prefs.islandWidth.dp
+    val pillH = if (sideAnchored) Prefs.islandWidth.dp else Prefs.islandHeight.dp
+    val pad = ISLAND_AURA_PAD_DP.dp
+
+    val visible = isIslandVisible()
+    val rawLight = IslandLight.level.value.coerceIn(0f, 1f)
+    val opticalGain = if (visible && Prefs.islandGlow) rawLight.pow(1.55f) * Prefs.islandGlowIntensity else 0f
+    val glowColor by animateColorAsState(Color(IslandLight.colorArgb), tween(240), label = "auraHue")
+    val spreadDp = Prefs.islandGlowSpread
+
+    Canvas(Modifier.size(pillW + pad * 2, pillH + pad * 2)) {
+        if (opticalGain <= 0.004f) return@Canvas
+        val left = pad.toPx()
+        val top = pad.toPx()
+        val pw = pillW.toPx()
+        val ph = pillH.toPx()
+        val right = left + pw
+        val bottom = top + ph
+        val r = minOf(pw, ph) / 2f
+
+        val baseBlur = spreadDp.dp.toPx().coerceAtLeast(8f)
+        val bloomRatio = 0.90f + 0.10f * rawLight
+        val hotCol = lerp(glowColor, Color.White, 0.28f)
+
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.FILL
+            }
+
+            // Layer 1: Wide diffused ambient light cloud
+            paint.color = glowColor.copy(alpha = (0.46f * opticalGain).coerceIn(0f, 1f)).toArgb()
+            paint.maskFilter = BlurMaskFilter(baseBlur * 1.18f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
+            val ex = 3.dp.toPx()
+            nc.drawRoundRect(left - ex, top - ex, right + ex, bottom + ex, r + ex, r + ex, paint)
+
+            // Layer 2: Mid-field saturated brand glow
+            paint.color = glowColor.copy(alpha = (0.68f * opticalGain).coerceIn(0f, 1f)).toArgb()
+            paint.maskFilter = BlurMaskFilter(baseBlur * 0.52f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
+            nc.drawRoundRect(left - 1.dp.toPx(), top - 1.dp.toPx(), right + 1.dp.toPx(), bottom + 1.dp.toPx(), r, r, paint)
+
+            // Layer 3: Bright inner corona right along the capsule contour
+            paint.color = hotCol.copy(alpha = (0.86f * opticalGain).coerceIn(0f, 1f)).toArgb()
+            paint.maskFilter = BlurMaskFilter((baseBlur * 0.19f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
+            nc.drawRoundRect(left, top, right, bottom, r, r, paint)
+        }
+    }
+}
+
+/**
+ * 100% Stationary Dynamic Island Capsule:
+ * - Exact fixed dimensions (`pillW` x `pillH`), ZERO scaling, ZERO translation, ZERO window resizing!
+ * - All interactions, rim reflections, micro-waveforms, and the single pure solid Green/Orange privacy LED
+ *   occur completely in-place while the capsule stays bolted to the physical camera cutout.
+ */
+@Composable
+fun IslandCapsuleOverlay(
+    anchor: Int = IslandAnchor.TOP,
+    onGlobalAction: (Int) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    val sideAnchored = anchor == IslandAnchor.LEFT || anchor == IslandAnchor.RIGHT
+    val pillW = if (sideAnchored) Prefs.islandHeight.dp else Prefs.islandWidth.dp
+    val pillH = if (sideAnchored) Prefs.islandWidth.dp else Prefs.islandHeight.dp
+
+    val flash = SystemState.flash
+    LaunchedEffect(flash) {
+        IslandLight.onFlashChanged(flash) { haptic(view) }
+    }
+
+    val media = SystemState.media?.takeIf { Prefs.islandMedia }
+    val camLedOn = Prefs.islandCamLed && SystemState.cameraInUse
+    val micLedOn = Prefs.islandMicLed && SystemState.micInUse
+
+    val showCapsule = isIslandVisible()
+    val capsuleAlpha by animateFloatAsState(if (showCapsule) 1f else 0f, tween(200), label = "capAlpha")
+
+    val rawLight = IslandLight.level.value.coerceIn(0f, 1f)
+    val opticalGain = if (Prefs.islandGlow) rawLight.pow(1.55f) * Prefs.islandGlowIntensity else 0f
+    val glowColor by animateColorAsState(Color(IslandLight.colorArgb), tween(240), label = "rimHue")
+    val sweepDeg = IslandLight.shimmer.value
+    var touchHighlight by remember { mutableStateOf(false) }
+    val touchRimAlpha by animateFloatAsState(if (touchHighlight) 0.30f else 0f, tween(140), label = "touchRim")
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
             Modifier
-                .size(winW, winH)
+                .size(pillW, pillH)
                 .alpha(capsuleAlpha)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                    translationX = nudgeX
-                    translationY = nudgeY
+                .pointerInput(IslandLight.activeFlash, media?.playing, Prefs.islandTapAction) {
+                    detectTapGestures(
+                        onPress = {
+                            // In-place subtle rim gleam only — ZERO scale or position shift!
+                            touchHighlight = true
+                            tryAwaitRelease()
+                            touchHighlight = false
+                        },
+                        onTap = {
+                            haptic(view)
+                            val f = IslandLight.activeFlash
+                            when {
+                                f != null && f.kind == Flash.NOTIF &&
+                                    (rawLight > 0.04f || System.currentTimeMillis() - f.stamp < 5000L) -> {
+                                    IslandLight.extinguish()
+                                    openNotification(ctx, f)
+                                }
+                                media != null -> {
+                                    val tc = media.controller?.transportControls
+                                    runCatching { if (media.playing) tc?.pause() else tc?.play() }
+                                    IslandLight.pulse(media.accentArgb, 1300)
+                                }
+                                else -> performIdleTap(ctx, onGlobalAction)
+                            }
+                        },
+                        onLongPress = {
+                            haptic(view, true)
+                            onOpenSettings()
+                        }
+                    )
+                }
+                .pointerInput(IslandLight.activeFlash, media?.playing, Prefs.islandSwipeAction) {
+                    var sx = 0f
+                    var sy = 0f
+                    detectDragGestures(
+                        onDragStart = { sx = 0f; sy = 0f },
+                        onDragEnd = {
+                            val th = 24.dp.toPx()
+                            when {
+                                sy > th && sy > abs(sx) -> {
+                                    haptic(view)
+                                    onGlobalAction(NavAction.NOTIFS)
+                                }
+                                sy < -th && abs(sy) > abs(sx) -> {
+                                    if (rawLight > 0.02f) {
+                                        haptic(view)
+                                        IslandLight.extinguish()
+                                    }
+                                }
+                                abs(sx) > th -> {
+                                    haptic(view)
+                                    if (IslandLight.activeFlash?.kind == Flash.NOTIF && rawLight > 0.05f) {
+                                        IslandLight.extinguish()
+                                    } else if (media != null) {
+                                        val tc = media.controller?.transportControls
+                                        runCatching { if (sx > 0f) tc?.skipToNext() else tc?.skipToPrevious() }
+                                        IslandLight.pulse(media.accentArgb, 1200)
+                                    } else {
+                                        when (Prefs.islandSwipeAction) {
+                                            0 -> SystemState.cycleRinger(ctx)
+                                            1 -> onGlobalAction(NavAction.QUICK)
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onDrag = { ch, d ->
+                            ch.consume()
+                            sx += d.x; sy += d.y
+                        }
+                    )
                 }
         ) {
-            // 1. Hardware-Accelerated Multi-Layer Gaussian Optical Light Source + Pitch-Black OLED Capsule
-            val spreadPxGain = Prefs.islandGlowSpread
-            val sweepDeg = shimmerAngle.value
+            // Pitch-black stationary OLED capsule + in-place optical rim reflection
             Canvas(Modifier.fillMaxSize()) {
-                val left = padLeft.toPx()
-                val top = padTop.toPx()
-                val pw = pillW.toPx()
-                val ph = pillH.toPx()
-                val right = left + pw
-                val bottom = top + ph
+                val pw = size.width
+                val ph = size.height
                 val r = minOf(pw, ph) / 2f
 
-                if (opticalGain > 0.005f) {
-                    val baseBlur = spreadPxGain.dp.toPx().coerceAtLeast(8f)
-                    val bloomRatio = 0.88f + 0.12f * rawLight
-                    val outerCol = glowColor
-                    val hotCol = lerp(glowColor, Color.White, 0.32f)
-
-                    drawIntoCanvas { canvas ->
-                        val nc = canvas.nativeCanvas
-                        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            style = android.graphics.Paint.Style.FILL
-                        }
-
-                        // Layer A: Wide atmospheric diffused light cloud
-                        paint.color = outerCol.copy(alpha = (0.45f * opticalGain).coerceIn(0f, 1f)).toArgb()
-                        paint.maskFilter = BlurMaskFilter(baseBlur * 1.18f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
-                        val ex = 3.dp.toPx()
-                        nc.drawRoundRect(left - ex, top - ex * 0.5f, right + ex, bottom + ex, r + ex, r + ex, paint)
-
-                        // Layer B: Mid-field saturated brand glow
-                        paint.color = outerCol.copy(alpha = (0.68f * opticalGain).coerceIn(0f, 1f)).toArgb()
-                        paint.maskFilter = BlurMaskFilter(baseBlur * 0.52f * bloomRatio, BlurMaskFilter.Blur.NORMAL)
-                        nc.drawRoundRect(left - 1.dp.toPx(), top, right + 1.dp.toPx(), bottom + 1.5.dp.toPx(), r, r, paint)
-
-                        // Layer C: Luminous inner corona hugging the capsule edge
-                        paint.color = hotCol.copy(alpha = (0.85f * opticalGain).coerceIn(0f, 1f)).toArgb()
-                        paint.maskFilter = BlurMaskFilter((baseBlur * 0.19f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
-                        nc.drawRoundRect(left, top, right, bottom, r, r, paint)
-                    }
-                }
-
-                // Layer D: Pure pitch-black OLED capsule body (blocks inner bleed so camera & LEDs stay razor-sharp)
                 drawRoundRect(
                     color = Color.Black,
-                    topLeft = Offset(left, top),
+                    topLeft = Offset.Zero,
                     size = Size(pw, ph),
                     cornerRadius = CornerRadius(r, r)
                 )
 
-                // Layer E: Subtle smoked-glass rim at rest, or luminous colored specular rim when glowing
                 val rad = Math.toRadians(sweepDeg.toDouble())
-                val cx = left + pw / 2f
-                val cy = top + ph / 2f
+                val cx = pw / 2f
+                val cy = ph / 2f
                 val rimStroke = (if (opticalGain > 0.02f) 1.15.dp else 0.65.dp).toPx()
                 val rimBrush = if (opticalGain > 0.02f) {
-                    val hi = lerp(glowColor, Color.White, 0.45f).copy(alpha = (0.92f * opticalGain).coerceIn(0.08f, 0.95f))
-                    val lo = glowColor.copy(alpha = (0.32f * opticalGain).coerceIn(0.04f, 0.5f))
-                    androidx.compose.ui.graphics.Brush.linearGradient(
+                    val hi = lerp(glowColor, Color.White, 0.40f).copy(alpha = (0.92f * opticalGain).coerceIn(0.10f, 0.95f))
+                    val lo = glowColor.copy(alpha = (0.34f * opticalGain).coerceIn(0.05f, 0.52f))
+                    Brush.linearGradient(
                         colors = listOf(hi, lo, hi),
                         start = Offset(cx + (pw * 0.6f * cos(rad)).toFloat(), cy + (ph * 0.6f * sin(rad)).toFloat()),
                         end = Offset(cx - (pw * 0.6f * cos(rad)).toFloat(), cy - (ph * 0.6f * sin(rad)).toFloat())
                     )
                 } else {
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.03f)),
-                        startY = top,
-                        endY = bottom
+                    val baseTop = (0.13f + touchRimAlpha).coerceAtMost(0.45f)
+                    val baseBot = (0.03f + touchRimAlpha * 0.5f).coerceAtMost(0.25f)
+                    Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = baseTop), Color.White.copy(alpha = baseBot)),
+                        startY = 0f,
+                        endY = ph
                     )
                 }
                 drawRoundRect(
                     brush = rimBrush,
-                    topLeft = Offset(left + rimStroke / 2f, top + rimStroke / 2f),
+                    topLeft = Offset(rimStroke / 2f, rimStroke / 2f),
                     size = Size(pw - rimStroke, ph - rimStroke),
                     cornerRadius = CornerRadius(r, r),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = rimStroke)
+                    style = Stroke(width = rimStroke)
                 )
             }
 
-            // 2. Interactive Sleek Capsule Interior (Touch Gestures + Hardware Privacy LEDs + Subtle Micro-Glyph)
-            Box(
-                Modifier
-                    .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
-                    .size(pillW, pillH)
-                    .pointerInput(activeFlash, media?.playing, Prefs.islandTapAction) {
-                        detectTapGestures(
-                            onPress = {
-                                pressed = true
-                                tryAwaitRelease()
-                                pressed = false
-                            },
-                            onTap = {
-                                haptic(view)
-                                val f = activeFlash
-                                when {
-                                    // 1. Tap while notification glow is active -> opens notification directly!
-                                    f != null && f.kind == Flash.NOTIF && (rawLight > 0.04f || System.currentTimeMillis() - f.stamp < 5000L) -> {
-                                        activeFlash = null
-                                        SystemState.flash = null
-                                        scope.launch { lightAnim.animateTo(0f, tween(200)) }
-                                        openNotification(ctx, f)
-                                    }
-                                    // 2. Tap while music is active -> Play/Pause in place with album-colored glow!
-                                    media != null -> {
-                                        val tc = media.controller?.transportControls
-                                        runCatching { if (media.playing) tc?.pause() else tc?.play() }
-                                        triggerLocalPulse(media.accentArgb, 1300)
-                                    }
-                                    // 3. Idle sleek quick action
-                                    else -> performIdleTap(ctx, onGlobalAction, ::triggerLocalPulse)
-                                }
-                            },
-                            onLongPress = {
-                                haptic(view, true)
-                                onOpenSettings()
-                            }
-                        )
-                    }
-                    .pointerInput(activeFlash, media?.playing, Prefs.islandSwipeAction) {
-                        var sx = 0f
-                        var sy = 0f
-                        detectDragGestures(
-                            onDragStart = { sx = 0f; sy = 0f },
-                            onDragEnd = {
-                                val th = 26.dp.toPx()
-                                when {
-                                    // Swipe down -> pull down Notification Center
-                                    sy > th && sy > abs(sx) -> {
-                                        haptic(view)
-                                        onGlobalAction(NavAction.NOTIFS)
-                                    }
-                                    // Swipe up -> dismiss active glow
-                                    sy < -th && abs(sy) > abs(sx) -> {
-                                        if (rawLight > 0.02f) {
-                                            haptic(view)
-                                            activeFlash = null
-                                            SystemState.flash = null
-                                            scope.launch { lightAnim.animateTo(0f, tween(220)) }
-                                        }
-                                    }
-                                    // Horizontal swipe -> dismiss glow, skip music track, or idle swipe action
-                                    abs(sx) > th -> {
-                                        haptic(view)
-                                        if (activeFlash?.kind == Flash.NOTIF && rawLight > 0.05f) {
-                                            activeFlash = null
-                                            SystemState.flash = null
-                                            scope.launch { lightAnim.animateTo(0f, tween(220)) }
-                                        } else if (media != null) {
-                                            val tc = media.controller?.transportControls
-                                            runCatching { if (sx > 0f) tc?.skipToNext() else tc?.skipToPrevious() }
-                                            triggerLocalPulse(media.accentArgb, 1200)
-                                        } else {
-                                            when (Prefs.islandSwipeAction) {
-                                                0 -> SystemState.cycleRinger(ctx)
-                                                1 -> onGlobalAction(NavAction.QUICK)
-                                            }
-                                        }
-                                    }
-                                }
-                                dragX = 0f; dragY = 0f
-                            },
-                            onDragCancel = { dragX = 0f; dragY = 0f },
-                            onDrag = { ch, d ->
-                                ch.consume()
-                                sx += d.x; sy += d.y
-                                dragX = sx.coerceIn(-80f, 80f)
-                                dragY = sy.coerceIn(-60f, 60f)
-                            }
-                        )
-                    }
-            ) {
-                CapsuleChambers(
-                    vertical = sideAnchored,
-                    camLedOn = camLedOn,
-                    micLedOn = micLedOn,
-                    activeFlash = activeFlash,
-                    glowVis = rawLight,
-                    mediaPlaying = media?.playing == true,
-                    mediaColor = Color(media?.accentArgb ?: 0xFF30D158.toInt()),
-                )
-            }
+            // Stationary inner chambers (micro-glyph on left, single pure solid color LED on right)
+            CapsuleChambers(
+                vertical = sideAnchored,
+                camLedOn = camLedOn,
+                micLedOn = micLedOn,
+                activeFlash = IslandLight.activeFlash,
+                glowVis = rawLight,
+                mediaPlaying = media?.playing == true,
+                mediaColor = Color(media?.accentArgb ?: 0xFF30D158.toInt()),
+            )
         }
     }
 }
 
-private fun performIdleTap(
-    ctx: Context,
-    onGlobalAction: (Int) -> Unit,
-    pulse: (Int, Int) -> Unit,
+/**
+ * Combined preview/fallback composable (used in Settings preview & Home fallback before Accessibility is enabled).
+ * Stacks the stationary passive aura directly behind the stationary capsule.
+ */
+@Composable
+fun DynamicIsland(
+    anchor: Int = IslandAnchor.TOP,
+    onGlobalAction: (Int) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
+    Box(contentAlignment = Alignment.Center) {
+        IslandAuraOverlay(anchor = anchor)
+        IslandCapsuleOverlay(
+            anchor = anchor,
+            onGlobalAction = onGlobalAction,
+            onOpenSettings = onOpenSettings,
+        )
+    }
+}
+
+private fun performIdleTap(ctx: Context, onGlobalAction: (Int) -> Unit) {
     when (Prefs.islandTapAction) {
         0 -> SystemState.toggleTorch(ctx)
         1 -> SystemState.cycleRinger(ctx)
-        2 -> { pulse(Prefs.accent, 900); onGlobalAction(NavAction.NOTIFS) }
+        2 -> { IslandLight.pulse(Prefs.accent, 900); onGlobalAction(NavAction.NOTIFS) }
         3 -> onGlobalAction(NavAction.LOCK)
-        else -> pulse(Prefs.accent, 1100)
+        else -> IslandLight.pulse(Prefs.accent, 1100)
     }
 }
 
@@ -456,17 +456,19 @@ private fun openNotification(ctx: Context, f: Flash) {
     if (f.pkg.isNotBlank()) {
         runCatching {
             ctx.packageManager.getLaunchIntentForPackage(f.pkg)
-                ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ?.let(ctx::startActivity)
         }
     }
 }
 
 /**
- * Splits the sleek black capsule into:
- *  - Chamber 1 (Left / Top): ultra-subtle micro app badge during glow OR tiny 4-bar waveform during music
+ * Splits the stationary black capsule into:
+ *  - Chamber 1 (Left / Top): subtle micro app icon during glow OR tiny 4-bar waveform during music
  *  - Center (32dp): completely clear for the physical punch-hole camera lens
- *  - Chamber 2 (Right / Bottom): realistic hardware-style Green Camera LED & Orange Microphone LED
+ *  - Chamber 2 (Right / Bottom): ONE single pure solid-color privacy dot:
+ *      • Pure Green (#30D158) when Camera is in use
+ *      • Pure Orange (#FF9500) when Microphone is in use
  */
 @Composable
 private fun CapsuleChambers(
@@ -478,17 +480,12 @@ private fun CapsuleChambers(
     mediaPlaying: Boolean,
     mediaColor: Color,
 ) {
-    val camAlpha by animateFloatAsState(if (camLedOn) 1f else 0f, tween(280), label = "camLed")
-    val micAlpha by animateFloatAsState(if (micLedOn) 1f else 0f, tween(280), label = "micLed")
-
-    // Gentle living hardware LED breath (0.88 .. 1.0)
-    val inf = rememberInfiniteTransition(label = "ledBreath")
-    val ledPulse by inf.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "lp"
-    )
+    val ledActive = camLedOn || micLedOn
+    // Single pure flat color: pure Green (#30D158) for Camera, pure Orange (#FF9500) for Microphone — never blended!
+    var pureLedColor by remember { mutableStateOf(PureCameraGreen) }
+    if (camLedOn) pureLedColor = PureCameraGreen
+    else if (micLedOn) pureLedColor = PureMicOrange
+    val ledAlpha by animateFloatAsState(if (ledActive) 1f else 0f, tween(160), label = "pureLedAlpha")
 
     val notifGlyph = remember(activeFlash) {
         if (activeFlash?.kind == Flash.NOTIF) {
@@ -503,7 +500,7 @@ private fun CapsuleChambers(
                     Image(
                         notifGlyph,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp).alpha(glowVis.coerceIn(0f, 1f)).clip(CircleShape),
+                        modifier = Modifier.size(15.dp).alpha(glowVis.coerceIn(0f, 1f)).clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )
                 }
@@ -514,35 +511,14 @@ private fun CapsuleChambers(
         }
     }
 
-    val rightLeds: @Composable () -> Unit = {
-        if (camAlpha > 0.01f || micAlpha > 0.01f) {
-            val ledDp = Prefs.islandLedSize.dp
-            if (vertical) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (camAlpha > 0.01f) {
-                        PrivacyLedLamp(LedCameraGreen, LedCameraCore, ledDp, camAlpha * ledPulse)
-                    }
-                    if (micAlpha > 0.01f) {
-                        val s = if (camAlpha > 0.01f) (ledDp * 0.82f).coerceAtLeast(4.dp) else ledDp
-                        PrivacyLedLamp(LedMicOrange, LedMicCore, s, micAlpha * ledPulse)
-                    }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (camAlpha > 0.01f) {
-                        PrivacyLedLamp(LedCameraGreen, LedCameraCore, ledDp, camAlpha * ledPulse)
-                    }
-                    if (micAlpha > 0.01f) {
-                        val s = if (camAlpha > 0.01f) (ledDp * 0.82f).coerceAtLeast(4.dp) else ledDp
-                        PrivacyLedLamp(LedMicOrange, LedMicCore, s, micAlpha * ledPulse)
-                    }
-                }
+    val rightLed: @Composable () -> Unit = {
+        if (ledAlpha > 0.01f) {
+            val diameter = Prefs.islandLedSize.dp
+            Canvas(Modifier.size(diameter)) {
+                drawCircle(
+                    color = pureLedColor.copy(alpha = ledAlpha.coerceIn(0f, 1f)),
+                    radius = size.minDimension / 2f
+                )
             }
         }
     }
@@ -554,7 +530,7 @@ private fun CapsuleChambers(
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { leftContent() }
             Spacer(Modifier.height(32.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLeds() }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLed() }
         }
     } else {
         Row(
@@ -563,48 +539,8 @@ private fun CapsuleChambers(
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { leftContent() }
             Spacer(Modifier.width(32.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLeds() }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { rightLed() }
         }
-    }
-}
-
-/** Realistic physical jewel indicator LED with soft inner Gaussian halo + saturated body + specular lens core. */
-@Composable
-fun PrivacyLedLamp(
-    color: Color,
-    coreColor: Color,
-    diameter: Dp,
-    alpha: Float,
-) {
-    val boxSize = diameter + 8.dp
-    Canvas(Modifier.size(boxSize)) {
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val rad = diameter.toPx() / 2f
-        val a = alpha.coerceIn(0f, 1f)
-
-        // 1. Soft inner optical glow pool inside the dark glass capsule
-        drawIntoCanvas { canvas ->
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = color.copy(alpha = (0.62f * a).coerceIn(0f, 1f)).toArgb()
-                maskFilter = BlurMaskFilter((rad * 1.5f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
-            }
-            canvas.nativeCanvas.drawCircle(cx, cy, rad * 1.25f, paint)
-        }
-
-        // 2. Crisp saturated LED emitter body
-        drawCircle(
-            color = color.copy(alpha = a),
-            radius = rad,
-            center = Offset(cx, cy)
-        )
-
-        // 3. Subtle specular jewel core reflection
-        drawCircle(
-            color = coreColor.copy(alpha = (0.85f * a).coerceIn(0f, 1f)),
-            radius = rad * 0.36f,
-            center = Offset(cx - rad * 0.20f, cy - rad * 0.20f)
-        )
     }
 }
 

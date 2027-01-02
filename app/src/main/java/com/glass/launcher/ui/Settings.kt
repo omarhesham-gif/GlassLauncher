@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -256,7 +257,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.3 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.4 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -697,7 +698,10 @@ private fun GamesPickerPage() {
 private fun IslandPage() {
     val view = androidx.compose.ui.platform.LocalView.current
     WallpaperStrip(132) {
-        Box(Modifier.fillMaxSize().padding(top = 6.dp), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier.fillMaxSize().offset(y = (-28).dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
             DynamicIsland()
         }
         Row(

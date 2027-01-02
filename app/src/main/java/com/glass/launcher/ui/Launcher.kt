@@ -367,7 +367,7 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
         if (Prefs.islandEnabled && !SystemState.overlayRunning) {
             val scrW = LocalConfiguration.current.screenWidthDp.dp
             val cx = cut?.let { with(density) { it.exactCenterX().toDp() } - scrW / 2 } ?: 0.dp
-            val top = (cutCy ?: (sbInset / 2).coerceAtLeast(18.dp)) - Prefs.islandHeight.dp / 2 - IslandBezelPad + Prefs.islandY.dp
+            val top = (cutCy ?: (sbInset / 2).coerceAtLeast(18.dp)) - Prefs.islandHeight.dp / 2 - ISLAND_AURA_PAD_DP.dp + Prefs.islandY.dp
             Box(
                 Modifier.fillMaxWidth().offset(x = cx + Prefs.islandX.dp, y = top),
                 contentAlignment = Alignment.TopCenter

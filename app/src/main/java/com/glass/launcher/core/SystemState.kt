@@ -112,6 +112,7 @@ object SystemState {
     var isForegroundGame by mutableStateOf(false)
     var systemStatusBarVisible by mutableStateOf(true)
     var keyguardLocked by mutableStateOf(false)
+    var screenInteractive by mutableStateOf(true)
     var shadeOpen by mutableStateOf(false)
     var imeOpen by mutableStateOf(false)
     var systemDarkTheme by mutableStateOf(true)
@@ -402,6 +403,7 @@ object SystemState {
 
         fun refreshMisc(action: String? = null) {
             refreshKeyguard(c)
+            screenInteractive = pm.isInteractive
             powerSave = pm.isPowerSaveMode
             airplane = Settings.Global.getInt(c.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
             if (airplane || !wm.isWifiEnabled) {
