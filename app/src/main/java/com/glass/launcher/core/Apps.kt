@@ -17,6 +17,7 @@ import android.provider.Settings
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,7 +38,7 @@ class AppItem(
 
 object Apps {
     val all = mutableStateListOf<AppItem>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, _ -> })
     private lateinit var la: LauncherApps
     private var reloadJob: kotlinx.coroutines.Job? = null
     private val iconCache = java.util.concurrent.ConcurrentHashMap<String, Triple<Long, ImageBitmap, ImageBitmap?>>()

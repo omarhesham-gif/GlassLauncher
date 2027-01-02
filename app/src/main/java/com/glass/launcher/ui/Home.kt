@@ -460,7 +460,14 @@ fun SearchGlyph(color: Color, size: Dp) = Canvas(Modifier.size(size)) {
 
 /** iOS-style spring long-press menu, unfolding from the icon over a blurred home screen. */
 @Composable
-fun ContextMenu(app: AppItem, anchor: Rect, screenH: Float, onDismiss: () -> Unit, onEdit: () -> Unit) {
+fun ContextMenu(
+    app: AppItem,
+    anchor: Rect,
+    screenH: Float,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onSettings: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val inDock = app.key in Prefs.dockApps
     val pop = remember { Animatable(0f) }
@@ -470,6 +477,7 @@ fun ContextMenu(app: AppItem, anchor: Rect, screenH: Float, onDismiss: () -> Uni
 
     val items = buildList {
         add(tr("Edit Home Screen", "تعديل الشاشة الرئيسية") to onEdit)
+        add(tr("Launcher Settings", "إعدادات اللانشر") to onSettings)
         add((if (inDock) tr("Remove from Dock", "إزالة من الشريط") else tr("Add to Dock", "إضافة إلى الشريط")) to {
             if (inDock) { Prefs.dockApps = Prefs.dockApps - app.key; Prefs.homeApps = Prefs.homeApps + app.key }
             else {

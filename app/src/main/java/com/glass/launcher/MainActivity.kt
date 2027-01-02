@@ -23,10 +23,21 @@ class GlassApp : Application() {
         super.onCreate()
         Prefs.init(this)
         SystemState.start(this)
+        Apps.start(this)
     }
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        private var resumedInstance: MainActivity? = null
+
+        fun openSettingsDirect(): Boolean {
+            val act = resumedInstance ?: return false
+            act.settingsOpen.value = true
+            return true
+        }
+    }
+
     private val homeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private val settingsOpen = mutableStateOf(false)
     private var wasPaused = false
@@ -47,6 +58,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.getBooleanExtra("settings", false)) {
             settingsOpen.value = true
         } else {
@@ -55,23 +67,32 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (resumedInstance === this) resumedInstance = null
         super.onPause()
         wasPaused = true
     }
 
+    override fun onDestroy() {
+        if (resumedInstance === this) resumedInstance = null
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
+        resumedInstance = this
         SystemState.updateForeground(this, packageName)
         if (wasPaused) {
             wasPaused = false
             SystemState.homeReturnTrigger = SystemClock.uptimeMillis()
         }
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (Prefs.sbEnabled) hide(WindowInsetsCompat.Type.statusBars())
-            else show(WindowInsetsCompat.Type.statusBars())
-            if (Prefs.navEnabled && SystemState.overlayRunning) hide(WindowInsetsCompat.Type.navigationBars())
-            else show(WindowInsetsCompat.Type.navigationBars())
+        runCatching {
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (Prefs.sbEnabled) hide(WindowInsetsCompat.Type.statusBars())
+                else show(WindowInsetsCompat.Type.statusBars())
+                if (Prefs.navEnabled && SystemState.overlayRunning) hide(WindowInsetsCompat.Type.navigationBars())
+                else show(WindowInsetsCompat.Type.navigationBars())
+            }
         }
     }
 }

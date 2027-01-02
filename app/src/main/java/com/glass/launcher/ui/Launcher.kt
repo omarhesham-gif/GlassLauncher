@@ -395,7 +395,12 @@ fun LauncherRoot(homeEvents: SharedFlow<Unit>, settingsOpen: MutableState<Boolea
         }
 
         menu?.let { (a, r) ->
-            ContextMenu(a, r, screenH, onDismiss = { menu = null }, onEdit = { menu = null; editing = true })
+            ContextMenu(
+                a, r, screenH,
+                onDismiss = { menu = null },
+                onEdit = { menu = null; editing = true },
+                onSettings = { menu = null; settings = true }
+            )
         }
         AnimatedVisibility(
             spotlight,

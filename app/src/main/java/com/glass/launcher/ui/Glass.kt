@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,11 +55,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.glass.launcher.core.Prefs
@@ -138,9 +141,11 @@ fun Glass(
             .clip(shape)
             .drawBehind {
                 val pos = posState.value
-                if (blurred != null) {
-                    val rw = view.rootView.width.takeIf { it > 0 }?.toFloat() ?: fallbackW
-                    val rh = view.rootView.height.takeIf { it > 0 }?.toFloat() ?: fallbackH
+                if (blurred != null && pos.x.isFinite() && pos.y.isFinite() &&
+                    size.width > 1f && size.height > 1f && size.width.isFinite() && size.height.isFinite()
+                ) {
+                    val rw = (view.rootView.width.takeIf { it > 0 }?.toFloat() ?: fallbackW).coerceAtLeast(1f)
+                    val rh = (view.rootView.height.takeIf { it > 0 }?.toFloat() ?: fallbackH).coerceAtLeast(1f)
                     val kx = blurred.width / rw
                     val ky = blurred.height / rh
                     val sx = (pos.x * kx).roundToInt().coerceIn(0, blurred.width - 1)
@@ -223,23 +228,31 @@ fun IosSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 fun IosSlider(value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit, modifier: Modifier = Modifier) {
     var width by remember { mutableStateOf(1f) }
-    val frac = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    val span = (range.endInclusive - range.start).takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeVal = if (value.isFinite()) value else range.start
+    val frac = ((safeVal - range.start) / span).coerceIn(0f, 1f)
     val dark = isDark()
-    fun set(px: Float) { onChange(range.start + (px / width).coerceIn(0f, 1f) * (range.endInclusive - range.start)) }
-    Box(
-        modifier.fillMaxWidth().height(32.dp)
-            .onGloballyPositioned { width = it.size.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(range) { detectTapGestures { set(it.x) } }
-            .pointerInput(range) { detectHorizontalDragGestures { ch, _ -> set(ch.position.x) } },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(if (dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)))
-        Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(CircleShape).background(Accent))
-        val d = LocalDensity.current
+    val emit by rememberUpdatedState(onChange)
+    fun set(px: Float) {
+        if (!px.isFinite() || width <= 0f) return
+        emit(range.start + (px / width).coerceIn(0f, 1f) * span)
+    }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
-            Modifier.offset(x = with(d) { (frac * (width - 28.dp.toPx())).toDp() })
-                .size(28.dp).shadow(4.dp, CircleShape).background(Color.White, CircleShape)
-        )
+            modifier.fillMaxWidth().height(32.dp)
+                .onGloballyPositioned { width = it.size.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(range) { detectTapGestures { set(it.x) } }
+                .pointerInput(range) { detectHorizontalDragGestures { ch, _ -> ch.consume(); set(ch.position.x) } },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(if (dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)))
+            Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(CircleShape).background(Accent))
+            val d = LocalDensity.current
+            Box(
+                Modifier.offset(x = with(d) { (frac * (width - 28.dp.toPx()).coerceAtLeast(0f)).toDp() })
+                    .size(28.dp).shadow(4.dp, CircleShape).background(Color.White, CircleShape)
+            )
+        }
     }
 }
 

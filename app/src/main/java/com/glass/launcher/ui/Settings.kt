@@ -41,8 +41,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -65,7 +67,10 @@ import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
 import com.glass.launcher.core.Wallpaper
 import com.glass.launcher.core.tr
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private val iosColors = listOf(
     0xFF0A84FF, 0xFF5E5CE6, 0xFFBF5AF2, 0xFFFF375F, 0xFFFF453A, 0xFFFF9F0A, 0xFFFFD60A, 0xFF30D158, 0xFF64D2FF, 0xFF8E8E93
@@ -157,7 +162,7 @@ fun SettingsScreen(onClose: () -> Unit) {
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                 ) {
-                    Txt(titles[p], 32f, textColor(), FontWeight.Bold, Modifier.padding(start = 4.dp, bottom = 12.dp))
+                    Txt(titles.getOrElse(p) { titles[0] }, 32f, textColor(), FontWeight.Bold, Modifier.padding(start = 4.dp, bottom = 12.dp))
                     when (p) {
                         0 -> RootPage { page = it }
                         1 -> SetupPage()
@@ -242,7 +247,10 @@ private fun WallpaperStrip(height: Int = 150, content: @Composable BoxScope.() -
 @Composable
 private fun RootPage(go: (Int) -> Unit) {
     val ctx = LocalContext.current
-    val ready = SystemState.overlayRunning && NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+    val notifEnabled = runCatching {
+        NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+    }.getOrDefault(false)
+    val ready = SystemState.overlayRunning && notifEnabled
     Section {
         RowNav(titles(1), Color(0xFF8E8E93), if (ready) "✓" else tr("Needed", "مطلوب"), last = true) { go(1) }
     }
@@ -257,7 +265,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.4 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.5 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -271,18 +279,27 @@ private fun titles(i: Int) = listOf(
     "", tr("Setup & Permissions", "الإعداد والأذونات"), tr("Wallpaper & Theme", "الخلفية والمظهر"), tr("Liquid Glass", "الزجاج السائل"),
     tr("Home Screen & Icons", "الشاشة الرئيسية والأيقونات"), tr("Dock & App Library", "الشريط ومكتبة التطبيقات"), tr("Status Bar", "شريط الحالة"),
     tr("Dynamic Island", "الجزيرة الديناميكية"), tr("Navigation Bar", "شريط التنقل"), tr("Hidden Apps", "التطبيقات المخفية")
-)[i]
+).getOrElse(i) { "" }
 
 @Composable
 private fun SetupPage() {
     val ctx = LocalContext.current
-    val rm = ctx.getSystemService(RoleManager::class.java)
+    val rm = runCatching { ctx.getSystemService(RoleManager::class.java) }.getOrNull()
     val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
-    val isHome = rm.isRoleHeld(RoleManager.ROLE_HOME)
-    val notif = NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+    val isHome = runCatching { rm?.isRoleHeld(RoleManager.ROLE_HOME) == true }.getOrDefault(false)
+    val notif = runCatching {
+        NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+    }.getOrDefault(false)
     fun open(a: String) = runCatching { ctx.startActivity(Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     Section(footer = tr("Make Glass the Home app so the Home button and gestures return here.", "اجعل Glass التطبيق الرئيسي حتى يرجعك زر/إيماءة الرئيسية إليه.")) {
-        Step(tr("Default Home app", "التطبيق الرئيسي الافتراضي"), isHome) { roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME)) }
+        Step(tr("Default Home app", "التطبيق الرئيسي الافتراضي"), isHome) {
+            val launched = if (!isHome && rm != null) {
+                runCatching { roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME)) }.isSuccess
+            } else false
+            if (!launched && open(Settings.ACTION_HOME_SETTINGS).isFailure) {
+                open(Settings.ACTION_SETTINGS)
+            }
+        }
     }
     Section(footer = tr(
         "Required for the Dynamic Island, the transparent status bar over apps and the gesture navigation bar. On Android 14, if the switch is greyed out: App info → ⋮ → Allow restricted settings.",
@@ -331,7 +348,7 @@ private fun WallpaperPage() {
             Box(
                 Modifier.size(70.dp, 140.dp).clip(RoundedCornerShape(14.dp)).background(if (isDark()) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
                     .then(if (Prefs.wallpaper == -1) Modifier.border(3.dp, Accent, RoundedCornerShape(14.dp)) else Modifier)
-                    .pressable { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    .pressable { runCatching { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
                 contentAlignment = Alignment.Center
             ) { Txt("＋\n" + tr("Photo", "صورة"), 13f, Accent, FontWeight.SemiBold) }
             previews.forEachIndexed { i, img ->
@@ -400,8 +417,8 @@ private fun IconsPage() {
         RowSlider(tr("Label size", "حجم الاسم"), Prefs.labelSize, 9f..15f, { "%.1f".format(it) }, last = true) { Prefs.labelSize = it }
     }
     Section(tr("Grid & Spacing", "الشبكة والمسافات")) {
-        RowSlider(tr("Columns", "الأعمدة"), Prefs.columns.toFloat(), 3f..6f) { Prefs.columns = it.toInt() }
-        RowSlider(tr("Rows", "الصفوف"), Prefs.rows.toFloat(), 4f..8f) { Prefs.rows = it.toInt() }
+        RowSlider(tr("Columns", "الأعمدة"), Prefs.columns.toFloat(), 3f..6f) { Prefs.columns = it.roundToInt().coerceIn(3, 6) }
+        RowSlider(tr("Rows", "الصفوف"), Prefs.rows.toFloat(), 4f..8f) { Prefs.rows = it.roundToInt().coerceIn(4, 8) }
         RowSlider(tr("Screen side margin", "هامش الشاشة الجانبي"), Prefs.gridSideMargin, 14f..40f, { "${it.toInt()} dp" }) { Prefs.gridSideMargin = it }
         RowSlider(tr("Top space below Island", "المسافة تحت الجزيرة"), Prefs.gridTopPadding, 6f..36f, { "${it.toInt()} dp" }) { Prefs.gridTopPadding = it }
         RowSlider(tr("Vertical row gap", "المسافة الرأسية بين الصفوف"), Prefs.gridRowGap, 6f..28f, { "${it.toInt()} dp" }, last = true) { Prefs.gridRowGap = it }
@@ -419,7 +436,7 @@ private fun DockPage() {
     Section(tr("Dock", "الشريط")) {
         RowSwitch(tr("Show Dock", "إظهار الشريط"), Prefs.dockEnabled) { Prefs.dockEnabled = it }
         RowSlider(tr("Apps in Dock", "عدد تطبيقات الشريط"), Prefs.dockCount.toFloat(), 3f..5f) {
-            Prefs.dockCount = it.toInt()
+            Prefs.dockCount = it.roundToInt().coerceIn(3, 5)
             if (Prefs.dockApps.size > Prefs.dockCount) {
                 Prefs.homeApps = Prefs.homeApps + Prefs.dockApps.drop(Prefs.dockCount)
                 Prefs.dockApps = Prefs.dockApps.take(Prefs.dockCount)
@@ -439,10 +456,13 @@ private fun DockPage() {
 private fun StatusPage(onPickGames: () -> Unit) {
     val ctx = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
-    Prefs.ensureSbPartition()
+    LaunchedEffect(Unit) { Prefs.ensureSbPartition() }
     var previewBg by remember { mutableIntStateOf(0) } // 0 wallpaper, 1 light app, 2 dark app
-    val gameCount = remember(Apps.all.size, Prefs.gamePackages) {
-        Apps.all.count { SystemState.isGamePackage(ctx, it.pkg) }
+    val gameCount by produceState(0, Apps.all.size, Prefs.gamePackages) {
+        val pkgs = Apps.all.map { it.pkg }.distinct()
+        value = withContext(Dispatchers.Default) {
+            pkgs.count { SystemState.isGamePackage(ctx, it) }
+        }
     }
 
     val previewLightBg = when (previewBg) {

@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -163,7 +164,7 @@ object SystemState {
     private var timerEndRealtime = 0L
     private var timerJob: Job? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, _ -> })
     private val gameCache = ConcurrentHashMap<String, Boolean>()
     private var torchCamId: String? = null
     private var started = false
@@ -202,7 +203,7 @@ object SystemState {
         val low = pkg.lowercase()
         if (gameKeywords.any { low.contains(it) }) return true
         val pi = runCatching { pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES) }.getOrNull()
-        if (pi?.activities?.any { act -> enginePrefixes.any { act.name.startsWith(it) } } == true) return true
+        if (pi?.activities?.any { act -> val n = act?.name; n != null && enginePrefixes.any { n.startsWith(it) } } == true) return true
         return false
     }
 

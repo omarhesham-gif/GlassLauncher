@@ -3,11 +3,13 @@ package com.glass.launcher.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.BlurMaskFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Choreographer
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -32,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,19 +59,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.glass.launcher.core.Flash
 import com.glass.launcher.core.Prefs
 import com.glass.launcher.core.SystemState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
@@ -89,48 +85,145 @@ private val PureMicOrange = Color(0xFFFF9500)
 private val OpticalDecayEasing = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
 
 /**
- * Shared reactive optical light controller so the passive untouchable Aura window
- * and the rock-solid stationary Capsule window animate in exact frame lockstep
- * without ever resizing or moving either window!
+ * Hardware-VSync (Choreographer) shared optical light controller:
+ * - Zero dependency on Compose MonotonicFrameClock (100% immune to CoroutineContext crashes!).
+ * - Keeps the passive untouchable Aura window, the stationary Capsule window, and the Settings
+ *   preview in exact frame lockstep at 120Hz without ever resizing or moving any window.
  */
 object IslandLight {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    val level = Animatable(0f)
-    val shimmer = Animatable(0f)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    var level by mutableFloatStateOf(0f)
+        private set
+    var shimmer by mutableFloatStateOf(0f)
+        private set
     var colorArgb by mutableIntStateOf(0xFF25D366.toInt())
+        private set
     var activeFlash by mutableStateOf<Flash?>(null)
-    private var animJob: Job? = null
-    private var shimmerJob: Job? = null
+        private set
+
+    private var lastHandledFlash: Flash? = null
+    private var posting = false
+    private var startMs = 0L
+    private var shimmerDurMs = 0L
+    private var clearFlashOnEnd: Flash? = null
+    private var segments: Array<Seg> = emptyArray()
+
+    private class Seg(
+        val durMs: Long,
+        val from: Float,
+        val to: Float,
+        val ease: (Float) -> Float,
+    )
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            posting = false
+            val now = SystemClock.uptimeMillis()
+            val elapsed = (now - startMs).coerceAtLeast(0L)
+
+            if (shimmerDurMs > 0L) {
+                val sf = (elapsed.toFloat() / shimmerDurMs.toFloat()).coerceIn(0f, 1f)
+                shimmer = 360f * FastOutSlowInEasing.transform(sf)
+            }
+
+            var rem = elapsed
+            var finished = true
+            var cur = 0f
+            for (seg in segments) {
+                if (rem < seg.durMs) {
+                    val t = (rem.toFloat() / seg.durMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                    cur = seg.from + (seg.to - seg.from) * seg.ease(t)
+                    finished = false
+                    break
+                }
+                rem -= seg.durMs
+                cur = seg.to
+            }
+            level = cur.coerceIn(0f, 1f)
+
+            if (!finished) {
+                scheduleNextFrame()
+            } else {
+                level = 0f
+                clearFlashOnEnd?.let { f ->
+                    if (activeFlash === f) activeFlash = null
+                }
+                clearFlashOnEnd = null
+            }
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+
+    private fun scheduleNextFrame() {
+        if (!posting) {
+            posting = true
+            runCatching { Choreographer.getInstance().postFrameCallback(frameCallback) }
+                .onFailure { posting = false }
+        }
+    }
+
+    private fun startTimeline(
+        newSegments: Array<Seg>,
+        shimmerMs: Long,
+        endFlash: Flash? = null,
+    ) {
+        runOnMain {
+            startMs = SystemClock.uptimeMillis()
+            segments = newSegments
+            shimmerDurMs = shimmerMs
+            if (shimmerMs > 0L) shimmer = 0f
+            clearFlashOnEnd = endFlash
+            scheduleNextFrame()
+        }
+    }
 
     fun pulse(argb: Int, durationMs: Int = 1400) {
         if (!Prefs.islandGlow) return
-        colorArgb = argb
-        animJob?.cancel()
-        animJob = scope.launch {
-            level.animateTo(0.88f, tween(150, easing = FastOutSlowInEasing))
-            level.animateTo(0f, tween(durationMs, easing = OpticalDecayEasing))
-        }
-        shimmerJob?.cancel()
-        shimmerJob = scope.launch {
-            shimmer.snapTo(0f)
-            shimmer.animateTo(360f, tween(900, easing = FastOutSlowInEasing))
+        runOnMain {
+            colorArgb = argb
+            val cur = level
+            startTimeline(
+                arrayOf(
+                    Seg(150L, cur, 0.88f) { FastOutSlowInEasing.transform(it) },
+                    Seg(durationMs.toLong().coerceAtLeast(300L), 0.88f, 0f) { OpticalDecayEasing.transform(it) },
+                ),
+                shimmerMs = 900L,
+                endFlash = clearFlashOnEnd
+            )
         }
     }
 
     fun extinguish() {
-        activeFlash = null
-        SystemState.flash = null
-        animJob?.cancel()
-        animJob = scope.launch {
-            level.animateTo(0f, tween(220, easing = OpticalDecayEasing))
+        runOnMain {
+            activeFlash = null
+            lastHandledFlash = null
+            SystemState.flash = null
+            clearFlashOnEnd = null
+            val cur = level
+            if (cur <= 0.005f) {
+                level = 0f
+                return@runOnMain
+            }
+            startTimeline(
+                arrayOf(Seg(220L, cur, 0f) { OpticalDecayEasing.transform(it) }),
+                shimmerMs = 0L,
+                endFlash = null
+            )
         }
     }
 
     fun onFlashChanged(flash: Flash?, onVibrate: () -> Unit) {
         if (flash == null) {
+            lastHandledFlash = null
             if (activeFlash?.kind == Flash.NOTIF) extinguish()
             return
         }
+        if (flash === lastHandledFlash) return
+        lastHandledFlash = flash
+
         val allowed = when (flash.kind) {
             Flash.NOTIF -> Prefs.islandNotifs
             Flash.CHARGING, Flash.UNPLUGGED -> Prefs.islandCharging
@@ -145,13 +238,13 @@ object IslandLight {
         colorArgb = flash.colorArgb
         onVibrate()
 
-        animJob?.cancel()
-        shimmerJob?.cancel()
         if (!Prefs.islandGlow) {
-            animJob = scope.launch {
-                delay((Prefs.islandDuration * 1000f).toLong())
-                if (activeFlash === flash) activeFlash = null
-            }
+            val holdMs = (Prefs.islandDuration * 1000f).toLong().coerceAtLeast(1500L)
+            startTimeline(
+                arrayOf(Seg(holdMs, 0f, 0f) { it }),
+                shimmerMs = 0L,
+                endFlash = flash
+            )
             return
         }
 
@@ -161,28 +254,25 @@ object IslandLight {
             Flash.CHARGING, Flash.UNPLUGGED, Flash.HEADSET -> 3100L
             else -> (Prefs.islandDuration * 1000f).toLong().coerceAtLeast(2200L)
         }
+        val decayMs = (totalMs - 760L).coerceAtLeast(900L)
+        val startVal = level
 
-        shimmerJob = scope.launch {
-            shimmer.snapTo(0f)
-            shimmer.animateTo(360f, tween(1350, easing = FastOutSlowInEasing))
-        }
-        animJob = scope.launch {
-            // 1. Smooth optical ignition
-            level.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
-            // 2. Gentle living presence
-            level.animateTo(0.88f, tween(250, easing = LinearEasing))
-            level.animateTo(0.96f, tween(250, easing = FastOutSlowInEasing))
-            // 3. Natural perceptual decay to complete darkness
-            val decayMs = (totalMs - 760L).toInt().coerceAtLeast(900)
-            level.animateTo(0f, tween(decayMs, easing = OpticalDecayEasing))
-            if (activeFlash === flash) activeFlash = null
-        }
+        startTimeline(
+            arrayOf(
+                Seg(260L, startVal, 1f) { FastOutSlowInEasing.transform(it) },
+                Seg(250L, 1f, 0.88f) { it },
+                Seg(250L, 0.88f, 0.96f) { FastOutSlowInEasing.transform(it) },
+                Seg(decayMs, 0.96f, 0f) { OpticalDecayEasing.transform(it) },
+            ),
+            shimmerMs = 1350L,
+            endFlash = flash
+        )
     }
 }
 
 @Composable
 private fun isIslandVisible(): Boolean {
-    val rawLight = IslandLight.level.value
+    val rawLight = IslandLight.level
     val isGlowing = rawLight > 0.006f && Prefs.islandGlow
     val camLedOn = Prefs.islandCamLed && SystemState.cameraInUse
     val micLedOn = Prefs.islandMicLed && SystemState.micInUse
@@ -205,7 +295,7 @@ fun IslandAuraOverlay(anchor: Int = IslandAnchor.TOP) {
     val pad = ISLAND_AURA_PAD_DP.dp
 
     val visible = isIslandVisible()
-    val rawLight = IslandLight.level.value.coerceIn(0f, 1f)
+    val rawLight = IslandLight.level.coerceIn(0f, 1f)
     val opticalGain = if (visible && Prefs.islandGlow) rawLight.pow(1.55f) * Prefs.islandGlowIntensity else 0f
     val glowColor by animateColorAsState(Color(IslandLight.colorArgb), tween(240), label = "auraHue")
     val spreadDp = Prefs.islandGlowSpread
@@ -279,10 +369,10 @@ fun IslandCapsuleOverlay(
     val showCapsule = isIslandVisible()
     val capsuleAlpha by animateFloatAsState(if (showCapsule) 1f else 0f, tween(200), label = "capAlpha")
 
-    val rawLight = IslandLight.level.value.coerceIn(0f, 1f)
+    val rawLight = IslandLight.level.coerceIn(0f, 1f)
     val opticalGain = if (Prefs.islandGlow) rawLight.pow(1.55f) * Prefs.islandGlowIntensity else 0f
     val glowColor by animateColorAsState(Color(IslandLight.colorArgb), tween(240), label = "rimHue")
-    val sweepDeg = IslandLight.shimmer.value
+    val sweepDeg = IslandLight.shimmer
     var touchHighlight by remember { mutableStateOf(false) }
     val touchRimAlpha by animateFloatAsState(if (touchHighlight) 0.30f else 0f, tween(140), label = "touchRim")
 

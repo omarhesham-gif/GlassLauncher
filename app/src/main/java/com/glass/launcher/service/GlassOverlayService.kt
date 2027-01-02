@@ -47,6 +47,7 @@ import com.glass.launcher.ui.IslandCapsuleOverlay
 import com.glass.launcher.ui.NavAction
 import com.glass.launcher.ui.NavBar
 import com.glass.launcher.ui.StatusBar
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,7 +72,7 @@ class GlassOverlayService : AccessibilityService() {
             private set
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, _ -> })
     private val sampleExec = Executors.newSingleThreadExecutor()
     private val samplingInFlight = AtomicBoolean(false)
     private var lastSampleUptime = 0L
@@ -454,13 +455,11 @@ class GlassOverlayService : AccessibilityService() {
     }
 
     // ------------------------------------------------------------------ safe WindowManager helpers
-    @Suppress("DEPRECATION")
     private fun baseFlags(touchable: Boolean): Int =
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
             (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
 
     private fun base(w: Int, h: Int, touchable: Boolean) = WindowManager.LayoutParams(
@@ -481,7 +480,11 @@ class GlassOverlayService : AccessibilityService() {
 
     private fun safeRemove(v: View?) {
         if (v == null) return
-        runCatching { if (v.isAttachedToWindow) wm.removeView(v) }
+        runCatching {
+            if (v.isAttachedToWindow) {
+                runCatching { wm.removeViewImmediate(v) }.onFailure { wm.removeView(v) }
+            }
+        }
     }
 
     private fun compose(content: @androidx.compose.runtime.Composable () -> Unit) = ComposeView(this).apply {
@@ -574,11 +577,15 @@ class GlassOverlayService : AccessibilityService() {
                 anchor = islandAnchor,
                 onGlobalAction = ::action,
                 onOpenSettings = {
-                    startActivity(
-                        Intent(this@GlassOverlayService, MainActivity::class.java)
-                            .putExtra("settings", true)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
+                    if (!MainActivity.openSettingsDirect()) {
+                        runCatching {
+                            startActivity(
+                                Intent(this@GlassOverlayService, MainActivity::class.java)
+                                    .putExtra("settings", true)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
                 }
             )
         }
