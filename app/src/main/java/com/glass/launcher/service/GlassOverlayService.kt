@@ -22,6 +22,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -30,9 +32,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -152,6 +158,13 @@ class GlassOverlayService : AccessibilityService() {
             }.collect {
                 nav?.let { v -> safeUpdate(v, navParams()) }
             }
+        }
+        scope.launch {
+            snapshotFlow { Triple(Prefs.sbOverlayBg, Prefs.sbHideSystemIcons, Prefs.sbFadeSpread) }
+                .collect {
+                    status?.let { v -> safeUpdate(v, statusParams()) }
+                    scheduleLuminanceSample(90L, urgent = true)
+                }
         }
         scope.launch {
             snapshotFlow { SystemState.screenInteractive }.collect { on ->
@@ -285,13 +298,16 @@ class GlassOverlayService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
                 if ((SystemState.foregroundPkg != packageName || SystemState.keyguardLocked) && SystemState.screenInteractive) {
-                    scheduleLuminanceSample(200L)
+                    scheduleLuminanceSample(180L, withSettleFollowUp = true)
                 }
             }
         }
     }
 
-    // ------------------------------------------------------------------ Smart Luminance & Seamless Backdrop Sampler
+    // ------------------------------------------------------------------ Smart Luminance & Feathered Backdrop Sampler
+    private fun statusFeatherPx(): Int =
+        if (Prefs.sbOverlayBg == 0 && Prefs.sbHideSystemIcons) dp(Prefs.sbFadeSpread) else 0
+
     private fun needsSmartSampling(): Boolean {
         if (!SystemState.screenInteractive) return false
         // On Lock Screen we sample bottom luminance so NavBar adapts to Lock Screen wallpaper too!
@@ -313,7 +329,7 @@ class GlassOverlayService : AccessibilityService() {
         sampleJob?.cancel()
         sampleJob = scope.launch {
             delay(delayMs)
-            val minGap = if (urgent) 110L else 380L
+            val minGap = if (urgent) 100L else 320L
             val now = SystemClock.uptimeMillis()
             val waitMore = (minGap - (now - lastSampleUptime)).coerceAtLeast(0L)
             if (waitMore > 0L) delay(waitMore)
@@ -322,9 +338,9 @@ class GlassOverlayService : AccessibilityService() {
         if (withSettleFollowUp) {
             settleSampleJob?.cancel()
             settleSampleJob = scope.launch {
-                delay(380L)
+                delay(420L)
                 val now = SystemClock.uptimeMillis()
-                val waitMore = (240L - (now - lastSampleUptime)).coerceAtLeast(0L)
+                val waitMore = (220L - (now - lastSampleUptime)).coerceAtLeast(0L)
                 if (waitMore > 0L) delay(waitMore)
                 captureAndMeasureLuminance()
             }
@@ -336,6 +352,7 @@ class GlassOverlayService : AccessibilityService() {
         if (!samplingInFlight.compareAndSet(false, true)) return
         lastSampleUptime = SystemClock.uptimeMillis()
         val sbH = statusHeight()
+        val featherPx = statusFeatherPx()
         val navSkipAbovePx = dp(Prefs.navBottom + Prefs.navThickness + 8f)
         val navLevelPx = dp(Prefs.navBottom + 2f)
 
@@ -349,16 +366,14 @@ class GlassOverlayService : AccessibilityService() {
                         hw = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
                         sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
                         if (sw != null && sw.width >= 16 && sw.height >= 32) {
-                            val top = measureTopBackdrop(sw, sbH)
+                            val top = measureTopBackdrop(sw, sbH, featherPx)
                             val botLum = measureBottomMedian(sw, navSkipAbovePx, navLevelPx)
                             scope.launch {
                                 SystemState.applyAppLuminance(
                                     topLum = top.lum,
                                     bottomLum = botLum,
-                                    topLeftArgb = top.topLeftArgb,
-                                    topRightArgb = top.topRightArgb,
-                                    botLeftArgb = top.botLeftArgb,
-                                    botRightArgb = top.botRightArgb,
+                                    zonesArgb = top.zonesArgb,
+                                    legacyDistinctBar = top.legacyBar,
                                 )
                             }
                         }
@@ -385,77 +400,147 @@ class GlassOverlayService : AccessibilityService() {
 
     private class TopBackdropSample(
         val lum: Float,
-        val topLeftArgb: Int,
-        val topRightArgb: Int,
-        val botLeftArgb: Int,
-        val botRightArgb: Int,
+        val zonesArgb: IntArray,
+        val legacyBar: Boolean,
     )
 
+    private val pinholeXFracs = floatArrayOf(0.11f, 0.25f, 0.37f, 0.63f, 0.75f, 0.89f)
+
     /**
-     * Reads uncovered live app pixels at `y = 1..2 px` (above our camouflage layer which starts at `y = 3 px`)
-     * and `y = sbH + 2 px` (just below the status bar):
-     * - Zero self-feedback even when takeScreenshot includes accessibility overlays!
-     * - 100% free of Android notification icon glyphs (which sit at `y ≈ 24%..78%` of `sbH`).
+     * Intelligent multi-zone status bar sampler:
+     * 1) Reads 6 invisible 1x1 micro-pinholes at `y = 0` + 24 uncovered pixels just below the faded
+     *    status bar feather (`y = sbH + featherPx + 3..7`) -> ZERO self-feedback!
+     * 2) Dominant-cluster outlier rejection: small avatars/icons/text on one side are ignored when the
+     *    app header shares a dominant background colour.
+     * 3) 3-pass `[0.25, 0.50, 0.25]` Gaussian spatial blur across all 6 horizontal zones so any genuine
+     *    colour transition across the screen is softly diffused with zero vertical seam!
      */
-    private fun measureTopBackdrop(b: Bitmap, sbH: Int): TopBackdropSample {
+    private fun measureTopBackdrop(b: Bitmap, sbH: Int, featherPx: Int): TopBackdropSample {
         val w = b.width
         val h = b.height
-        val y1 = 1.coerceAtMost(h - 1)
-        val y2 = 2.coerceAtMost(h - 1)
-        val yBelow = (sbH + 2).coerceIn(0, h - 1)
 
-        val rL = IntArray(18); val gL = IntArray(18); val bL = IntArray(18)
-        val rR = IntArray(18); val gR = IntArray(18); val bR = IntArray(18)
-        val brL = IntArray(9); val bgL = IntArray(9); val bbL = IntArray(9)
-        val brR = IntArray(9); val bgR = IntArray(9); val bbR = IntArray(9)
-        val lums = FloatArray(36)
-        var kL = 0; var kR = 0; var kLum = 0
-
-        for (i in 0 until 9) {
-            val frac = i / 8f
-            val xL = ((w * (0.12f + 0.24f * frac)).toInt()).coerceIn(0, w - 1)
-            val xR = ((w * (0.64f + 0.24f * frac)).toInt()).coerceIn(0, w - 1)
-
-            for (yy in intArrayOf(y1, y2)) {
-                val pL = b.getPixel(xL, yy)
-                rL[kL] = pL shr 16 and 255; gL[kL] = pL shr 8 and 255; bL[kL] = pL and 255; kL++
-                lums[kLum++] = pixelLum(pL)
-
-                val pR = b.getPixel(xR, yy)
-                rR[kR] = pR shr 16 and 255; gR[kR] = pR shr 8 and 255; bR[kR] = pR and 255; kR++
-                lums[kLum++] = pixelLum(pR)
-            }
-
-            val pbL = b.getPixel(xL, yBelow)
-            brL[i] = pbL shr 16 and 255; bgL[i] = pbL shr 8 and 255; bbL[i] = pbL and 255
-
-            val pbR = b.getPixel(xR, yBelow)
-            brR[i] = pbR shr 16 and 255; bgR[i] = pbR shr 8 and 255; bbR[i] = pbR and 255
+        // 1. Read the 6 1x1 top-edge micro-pinholes at y = 0 (true statusBarColor ground truth)
+        val pinR = IntArray(6); val pinG = IntArray(6); val pinB = IntArray(6)
+        val pinLums = FloatArray(6)
+        for (z in 0 until 6) {
+            val px = ((w * pinholeXFracs[z]).toInt()).coerceIn(0, w - 1)
+            val p = b.getPixel(px, 0)
+            pinR[z] = p shr 16 and 255
+            pinG[z] = p shr 8 and 255
+            pinB[z] = p and 255
+            pinLums[z] = pixelLum(p)
         }
 
-        rL.sort(); gL.sort(); bL.sort()
-        rR.sort(); gR.sort(); bR.sort()
-        brL.sort(); bgL.sort(); bbL.sort()
-        brR.sort(); bgR.sort(); bbR.sort()
-        lums.sort()
+        // 2. Read 24 uncovered points (4 per zone x 2 rows) just below the faded overlay
+        val yA = (sbH + featherPx + 3).coerceIn(0, h - 1)
+        val yB = (sbH + featherPx + 8).coerceIn(0, h - 1)
+        val belowR = IntArray(6); val belowG = IntArray(6); val belowB = IntArray(6)
+        val allBelowR = IntArray(48); val allBelowG = IntArray(48); val allBelowB = IntArray(48)
+        val allBelowLum = FloatArray(48)
+        var idxAll = 0
+        for (z in 0 until 6) {
+            val zr = IntArray(8); val zg = IntArray(8); val zb = IntArray(8)
+            var k = 0
+            val xStart = 0.06f + z * 0.148f
+            for (s in 0 until 4) {
+                val x = ((w * (xStart + s * 0.036f)).toInt()).coerceIn(0, w - 1)
+                for (yy in intArrayOf(yA, yB)) {
+                    val p = b.getPixel(x, yy)
+                    val rr = p shr 16 and 255; val gg = p shr 8 and 255; val bb = p and 255
+                    zr[k] = rr; zg[k] = gg; zb[k] = bb; k++
+                    allBelowR[idxAll] = rr; allBelowG[idxAll] = gg; allBelowB[idxAll] = bb
+                    allBelowLum[idxAll] = pixelLum(p); idxAll++
+                }
+            }
+            zr.sort(); zg.sort(); zb.sort()
+            belowR[z] = zr[4]; belowG[z] = zg[4]; belowB[z] = zb[4]
+        }
 
-        val mrL = rL[9]; val mgL = gL[9]; val mbL = bL[9]
-        val mrR = rR[9]; val mgR = gR[9]; val mbR = bR[9]
-        val topLeft = (0xFF shl 24) or (mrL shl 16) or (mgL shl 8) or mbL
-        val topRight = (0xFF shl 24) or (mrR shl 16) or (mgR shl 8) or mbR
+        allBelowR.sort(); allBelowG.sort(); allBelowB.sort(); allBelowLum.sort()
+        val domBelowR = allBelowR[24]; val domBelowG = allBelowG[24]; val domBelowB = allBelowB[24]
+        val belowMedLum = allBelowLum[24]
 
-        val diffL = abs(mrL - brL[4]) + abs(mgL - bgL[4]) + abs(mbL - bbL[4])
-        val botLeft = if (diffL <= 55) (0xFF shl 24) or (brL[4] shl 16) or (bgL[4] shl 8) or bbL[4] else topLeft
+        val sortedPinR = pinR.clone().also { it.sort() }
+        val sortedPinG = pinG.clone().also { it.sort() }
+        val sortedPinB = pinB.clone().also { it.sort() }
+        val sortedPinLum = pinLums.clone().also { it.sort() }
+        val domPinR = sortedPinR[3]; val domPinG = sortedPinG[3]; val domPinB = sortedPinB[3]
+        val pinMedLum = sortedPinLum[3]
 
-        val diffR = abs(mrR - brR[4]) + abs(mgR - bgR[4]) + abs(mbR - bbR[4])
-        val botRight = if (diffR <= 55) (0xFF shl 24) or (brR[4] shl 16) or (bgR[4] shl 8) or bbR[4] else topRight
+        // Detect legacy distinct black/coloured window.statusBarColor above a different app body
+        val pinVsBelowDist = abs(domPinR - domBelowR) + abs(domPinG - domBelowG) + abs(domPinB - domBelowB)
+        val pinUniformCount = (0 until 6).count {
+            abs(pinR[it] - domPinR) + abs(pinG[it] - domPinG) + abs(pinB[it] - domPinB) <= 24
+        }
+        val isLegacyDistinct = pinMedLum < 0.04f && belowMedLum > 0.35f && pinUniformCount >= 5
+
+        // Choose base zone colours: blend y=0 ground truth with below-bar clean background
+        val fr = FloatArray(6); val fg = FloatArray(6); val fb = FloatArray(6)
+        if (isLegacyDistinct || (pinUniformCount >= 5 && pinVsBelowDist > 90)) {
+            // App has its own solid top toolbar / statusBarColor at y = 0
+            for (z in 0 until 6) {
+                fr[z] = domPinR.toFloat(); fg[z] = domPinG.toFloat(); fb[z] = domPinB.toFloat()
+            }
+        } else {
+            // Check if the app has a single dominant background across the header (e.g. Google Discover, Chrome, WhatsApp)
+            val belowUniformCount = (0 until 6).count {
+                abs(belowR[it] - domBelowR) + abs(belowG[it] - domBelowG) + abs(belowB[it] - domBelowB) <= 34
+            }
+            if (pinUniformCount >= 4 && pinVsBelowDist <= 42) {
+                // Both top pinholes and below-bar agree on one clean app header colour -> 100% uniform, zero stray avatar tint!
+                val ur = (domPinR * 0.55f + domBelowR * 0.45f)
+                val ug = (domPinG * 0.55f + domBelowG * 0.45f)
+                val ub = (domPinB * 0.55f + domBelowB * 0.45f)
+                for (z in 0 until 6) { fr[z] = ur; fg[z] = ug; fb[z] = ub }
+            } else if (belowUniformCount >= 4 && pinUniformCount >= 3) {
+                for (z in 0 until 6) {
+                    val pDist = abs(pinR[z] - domBelowR) + abs(pinG[z] - domBelowG) + abs(pinB[z] - domBelowB)
+                    if (pDist <= 48) {
+                        fr[z] = domBelowR.toFloat(); fg[z] = domBelowG.toFloat(); fb[z] = domBelowB.toFloat()
+                    } else {
+                        fr[z] = pinR[z] * 0.45f + domBelowR * 0.55f
+                        fg[z] = pinG[z] * 0.45f + domBelowG * 0.55f
+                        fb[z] = pinB[z] * 0.45f + domBelowB * 0.55f
+                    }
+                }
+            } else {
+                // Genuine multi-colour photo / banner at the top -> blend top & below per zone
+                for (z in 0 until 6) {
+                    fr[z] = pinR[z] * 0.60f + belowR[z] * 0.40f
+                    fg[z] = pinG[z] * 0.60f + belowG[z] * 0.40f
+                    fb[z] = pinB[z] * 0.60f + belowB[z] * 0.40f
+                }
+            }
+        }
+
+        // 3-pass Gaussian horizontal spatial blur [0.25, 0.50, 0.25] so colour differences are always silky & diffused
+        val tr = FloatArray(6); val tg = FloatArray(6); val tb = FloatArray(6)
+        repeat(3) {
+            for (z in 0 until 6) {
+                val l = (z - 1).coerceAtLeast(0)
+                val r = (z + 1).coerceAtMost(5)
+                tr[z] = 0.25f * fr[l] + 0.50f * fr[z] + 0.25f * fr[r]
+                tg[z] = 0.25f * fg[l] + 0.50f * fg[z] + 0.25f * fg[r]
+                tb[z] = 0.25f * fb[l] + 0.50f * fb[z] + 0.25f * fb[r]
+            }
+            for (z in 0 until 6) { fr[z] = tr[z]; fg[z] = tg[z]; fb[z] = tb[z] }
+        }
+
+        val outZones = IntArray(6)
+        var lumSum = 0f
+        for (z in 0 until 6) {
+            val rr = fr[z].toInt().coerceIn(0, 255)
+            val gg = fg[z].toInt().coerceIn(0, 255)
+            val bb = fb[z].toInt().coerceIn(0, 255)
+            val argb = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+            outZones[z] = argb
+            lumSum += pixelLum(argb)
+        }
 
         return TopBackdropSample(
-            lum = lums[18],
-            topLeftArgb = topLeft,
-            topRightArgb = topRight,
-            botLeftArgb = botLeft,
-            botRightArgb = botRight,
+            lum = lumSum / 6f,
+            zonesArgb = outZones,
+            legacyBar = isLegacyDistinct,
         )
     }
 
@@ -578,7 +663,8 @@ class GlassOverlayService : AccessibilityService() {
         .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top.coerceAtLeast(dp(34f))
 
     private fun statusParams() =
-        base(WindowManager.LayoutParams.MATCH_PARENT, statusHeight(), false).apply { gravity = Gravity.TOP }
+        base(WindowManager.LayoutParams.MATCH_PARENT, statusHeight() + statusFeatherPx(), false)
+            .apply { gravity = Gravity.TOP }
 
     private fun showStatus() {
         if (status != null) return
@@ -588,13 +674,15 @@ class GlassOverlayService : AccessibilityService() {
             val hideFull = Prefs.sbHideFullscreen && !inLauncher && !SystemState.systemStatusBarVisible
             val hideSystemOverlay = SystemState.keyguardLocked || SystemState.shadeOpen
             val show = !inLauncher && !hideGame && !hideFull && !hideSystemOverlay
-            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(160), label = "sba")
+            val alpha by animateFloatAsState(if (show) 1f else 0f, tween(180), label = "sba")
 
-            val useSeamlessCamo = Prefs.sbOverlayBg == 0 && Prefs.sbHideSystemIcons
-            val animTopL by animateColorAsState(Color(SystemState.appSbTopLeftArgb), tween(150), label = "sbTL")
-            val animTopR by animateColorAsState(Color(SystemState.appSbTopRightArgb), tween(150), label = "sbTR")
-            val animBotL by animateColorAsState(Color(SystemState.appSbBotLeftArgb), tween(150), label = "sbBL")
-            val animBotR by animateColorAsState(Color(SystemState.appSbBotRightArgb), tween(150), label = "sbBR")
+            val useFeatheredFade = Prefs.sbOverlayBg == 0 && Prefs.sbHideSystemIcons
+            val z0 by animateColorAsState(Color(SystemState.appSbZ0), tween(240), label = "sbz0")
+            val z1 by animateColorAsState(Color(SystemState.appSbZ1), tween(240), label = "sbz1")
+            val z2 by animateColorAsState(Color(SystemState.appSbZ2), tween(240), label = "sbz2")
+            val z3 by animateColorAsState(Color(SystemState.appSbZ3), tween(240), label = "sbz3")
+            val z4 by animateColorAsState(Color(SystemState.appSbZ4), tween(240), label = "sbz4")
+            val z5 by animateColorAsState(Color(SystemState.appSbZ5), tween(240), label = "sbz5")
 
             if (alpha > 0.01f) {
                 val bg = when (Prefs.sbOverlayBg) {
@@ -611,41 +699,75 @@ class GlassOverlayService : AccessibilityService() {
                     }
                 }
                 val isLandscape = islandAnchor == IslandAnchor.LEFT || islandAnchor == IslandAnchor.RIGHT
-                val hDp = statusHeight() / resources.displayMetrics.density
-                Box(Modifier.fillMaxSize().alpha(alpha).background(bg)) {
-                    if (useSeamlessCamo) {
-                        // Leaves top 3 physical pixels at the screen bezel transparent for live color sensing,
-                        // while seamlessly covering 100% of Android's notification icons & native clock below!
-                        Canvas(Modifier.fillMaxSize()) {
-                            val topOffset = 3f.coerceAtMost(size.height * 0.1f)
-                            val coverH = (size.height - topOffset).coerceAtLeast(1f)
-                            val halfW = size.width * 0.50f
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(animTopL, animBotL),
-                                    startY = topOffset,
-                                    endY = size.height
-                                ),
-                                topLeft = Offset(0f, topOffset),
-                                size = Size(halfW + 2f, coverH)
-                            )
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(animTopR, animBotR),
-                                    startY = topOffset,
-                                    endY = size.height
-                                ),
-                                topLeft = Offset(halfW, topOffset),
-                                size = Size(size.width - halfW, coverH)
-                            )
+                val sbHPx = statusHeight().toFloat()
+                val hDp = sbHPx / resources.displayMetrics.density
+                Box(Modifier.fillMaxSize().alpha(alpha)) {
+                    if (Prefs.sbOverlayBg != 0) {
+                        Box(Modifier.fillMaxWidth().height(hDp.dp).background(bg))
+                    } else if (useFeatheredFade) {
+                        // Diffused, fading atmospheric mask:
+                        // - Continuous 6-zone blurred horizontal gradient (zero vertical colour seam!)
+                        // - Multi-stop cosine vertical fade-out (dissolves smoothly into app content, never a flat slab!)
+                        Canvas(
+                            Modifier.fillMaxSize().graphicsLayer {
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                        ) {
+                            val paintH = if (SystemState.appSbLegacyBar) sbHPx.coerceAtMost(size.height) else size.height
+                            if (paintH > 2f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(z0, z1, z2, z3, z4, z5),
+                                        startX = 0f,
+                                        endX = size.width
+                                    ),
+                                    topLeft = Offset.Zero,
+                                    size = Size(size.width, paintH)
+                                )
+
+                                val hold = if (SystemState.appSbLegacyBar) 0.86f
+                                else (sbHPx * 0.73f / paintH).coerceIn(0.36f, 0.76f)
+                                val span = (1f - hold).coerceAtLeast(0.08f)
+
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to Color.Black,
+                                        hold to Color.Black.copy(alpha = 0.96f),
+                                        (hold + span * 0.20f) to Color.Black.copy(alpha = 0.82f),
+                                        (hold + span * 0.42f) to Color.Black.copy(alpha = 0.54f),
+                                        (hold + span * 0.65f) to Color.Black.copy(alpha = 0.24f),
+                                        (hold + span * 0.85f) to Color.Black.copy(alpha = 0.07f),
+                                        1.00f to Color.Transparent,
+                                        startY = 0f,
+                                        endY = paintH
+                                    ),
+                                    topLeft = Offset.Zero,
+                                    size = Size(size.width, paintH),
+                                    blendMode = BlendMode.DstIn
+                                )
+
+                                // Six invisible 1x1 sub-millimeter micro-pinholes at y = 0 for live zero-feedback sensing
+                                for (frac in pinholeXFracs) {
+                                    val px = (size.width * frac).coerceIn(0f, (size.width - 1f).coerceAtLeast(0f))
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(px, 0f),
+                                        size = Size(1f, 1f),
+                                        blendMode = BlendMode.Clear
+                                    )
+                                }
+                            }
                         }
                     }
-                    StatusBar(
-                        color = fg,
-                        height = hDp,
-                        centerGapDp = if (isLandscape) 18f else Prefs.islandWidth + Prefs.sbIslandGap,
-                        subtleShadow = Prefs.sbOverlayBg == 0 && !useSeamlessCamo
-                    )
+
+                    Box(Modifier.fillMaxWidth().height(hDp.dp)) {
+                        StatusBar(
+                            color = fg,
+                            height = hDp,
+                            centerGapDp = if (isLandscape) 18f else Prefs.islandWidth + Prefs.sbIslandGap,
+                            subtleShadow = Prefs.sbOverlayBg == 0 && !useFeatheredFade
+                        )
+                    }
                 }
             }
         }

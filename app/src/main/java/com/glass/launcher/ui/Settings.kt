@@ -265,7 +265,7 @@ private fun RootPage(go: (Int) -> Unit) {
         RowNav(titles(7), Color(0xFF1C1C1E)) { go(7) }
         RowNav(titles(8), Color(0xFFFF375F), last = true) { go(8) }
     }
-    Section(footer = "Glass Launcher 2.6 · HMD Skyline") {
+    Section(footer = "Glass Launcher 2.7 · HMD Skyline") {
         RowNav(titles(9), Color(0xFF636366), "${Prefs.hiddenApps.size}") { go(9) }
         RowSwitch(tr("iOS Launch & Nav Animations", "أنميشن iOS في الفتح والتنقل"), Prefs.iosAnimations) { Prefs.iosAnimations = it }
         RowSwitch(tr("Haptic feedback", "الاهتزاز عند اللمس"), Prefs.haptics) { Prefs.haptics = it }
@@ -514,13 +514,12 @@ private fun StatusPage(onPickGames: () -> Unit) {
     Section(
         tr("Smart Status Bar", "شريط الحالة الذكي"),
         tr(
-            "Smart Auto adapts icon colour to the app behind it, seamlessly masks Android’s old clock & notification icons using the exact app header colour, and auto-hides in games.",
-            "الوضع الذكي يتكيّف مع لون التطبيق لحظيًا، ويخفي إشعارات وساعة أندرويد القديمة اللي بتظهر ورا الساعة بنفس لون خلفية التطبيق بدقة كأنه شريط الهاتف الأصلي، ويختفي في الألعاب."
+            "Smart Auto adapts icon colour in real time: dark over light apps/pages and white over dark apps/pages, and hides automatically in games.",
+            "الوضع الذكي يحوّل لون الأيقونات والساعة تلقائيًا للغامق فوق التطبيقات الفاتحة وللأبيض فوق الغامقة، ويختفي تلقائيًا في الألعاب."
         )
     ) {
         RowSwitch(tr("iOS status bar on Home", "شريط iOS في الرئيسية"), Prefs.sbEnabled) { Prefs.sbEnabled = it }
         RowSwitch(tr("Show everywhere in system & apps", "إظهاره في النظام وكل التطبيقات"), Prefs.sbOverlayApps) { Prefs.sbOverlayApps = it }
-        RowSwitch(tr("Hide system notifications behind clock", "إخفاء إشعارات النظام خلف الساعة"), Prefs.sbHideSystemIcons) { Prefs.sbHideSystemIcons = it }
         RowSeg(
             tr("Icon colour", "لون الأيقونات"),
             listOf(tr("Smart Auto", "ذكي تلقائي"), tr("White", "أبيض"), tr("Dark", "غامق")),
@@ -532,6 +531,29 @@ private fun StatusPage(onPickGames: () -> Unit) {
             Prefs.sbOverlayBg,
             last = true
         ) { Prefs.sbOverlayBg = it }
+    }
+
+    Section(
+        tr("Smart Fading Blur (Hide System Notifications)", "التمويه المتلاشي الذكي خلف الشريط"),
+        tr(
+            "Hides Android’s old clock & notification icons behind the status bar with a soft fading mist that blends any colour differences smoothly without flat edges. Turn off anytime for pure unmasked transparency.",
+            "يخفي إشعارات وساعة أندرويد خلف الساعة بتأثير مموّه متلاشي يندمج بنعومة مع ألوان التطبيق ويموّه أي فرق ألوان بدون أي شكل مصمت. تقدر تقفل الخاصية أو تشغلها في أي وقت."
+        )
+    ) {
+        RowSwitch(
+            tr("Enable smart fading blur", "تشغيل التمويه المتلاشي خلف الساعة"),
+            Prefs.sbHideSystemIcons,
+            last = !Prefs.sbHideSystemIcons
+        ) { Prefs.sbHideSystemIcons = it }
+        if (Prefs.sbHideSystemIcons) {
+            RowSlider(
+                tr("Fade & blur softness", "نعومة ومدى التلاشي"),
+                Prefs.sbFadeSpread,
+                8f..34f,
+                { "${it.toInt()} dp" },
+                last = true
+            ) { Prefs.sbFadeSpread = it }
+        }
     }
 
     Section(

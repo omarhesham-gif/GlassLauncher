@@ -131,19 +131,20 @@ object SystemState {
     var launcherSettingsOpen by mutableStateOf(false)
     var appTopLight by mutableStateOf(false)     // true when app header behind Status Bar is light
     var appBottomLight by mutableStateOf(false)  // true when app bottom behind Nav Bar is light
-    var appSbTopLeftArgb by mutableIntStateOf(0xFF000000.toInt())
-    var appSbTopRightArgb by mutableIntStateOf(0xFF000000.toInt())
-    var appSbBotLeftArgb by mutableIntStateOf(0xFF000000.toInt())
-    var appSbBotRightArgb by mutableIntStateOf(0xFF000000.toInt())
+    var appSbZ0 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbZ1 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbZ2 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbZ3 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbZ4 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbZ5 by mutableIntStateOf(0xFF101013.toInt())
+    var appSbLegacyBar by mutableStateOf(false)
 
     /** Hysteresis deadband (0.45..0.56) prevents flickering on mid-grey backgrounds. */
     fun applyAppLuminance(
         topLum: Float,
         bottomLum: Float,
-        topLeftArgb: Int? = null,
-        topRightArgb: Int? = null,
-        botLeftArgb: Int? = null,
-        botRightArgb: Int? = null,
+        zonesArgb: IntArray? = null,
+        legacyDistinctBar: Boolean = false,
     ) {
         if (topLum >= 0f) {
             appTopLight = when {
@@ -159,10 +160,15 @@ object SystemState {
                 else -> appBottomLight
             }
         }
-        if (topLeftArgb != null) appSbTopLeftArgb = topLeftArgb
-        if (topRightArgb != null) appSbTopRightArgb = topRightArgb
-        if (botLeftArgb != null) appSbBotLeftArgb = botLeftArgb
-        if (botRightArgb != null) appSbBotRightArgb = botRightArgb
+        if (zonesArgb != null && zonesArgb.size >= 6) {
+            appSbZ0 = zonesArgb[0]
+            appSbZ1 = zonesArgb[1]
+            appSbZ2 = zonesArgb[2]
+            appSbZ3 = zonesArgb[3]
+            appSbZ4 = zonesArgb[4]
+            appSbZ5 = zonesArgb[5]
+            appSbLegacyBar = legacyDistinctBar
+        }
     }
 
     // App launch / return iOS animation state
@@ -324,7 +330,7 @@ object SystemState {
         systemDarkTheme = (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         appTopLight = !systemDarkTheme
         val initSb = if (systemDarkTheme) 0xFF101013.toInt() else 0xFFFFFFFF.toInt()
-        appSbTopLeftArgb = initSb; appSbTopRightArgb = initSb; appSbBotLeftArgb = initSb; appSbBotRightArgb = initSb
+        appSbZ0 = initSb; appSbZ1 = initSb; appSbZ2 = initSb; appSbZ3 = initSb; appSbZ4 = initSb; appSbZ5 = initSb
         refreshKeyguard(c)
 
         // Torch + Real-Time System-Wide Camera In-Use Privacy Monitor (zero permissions)
